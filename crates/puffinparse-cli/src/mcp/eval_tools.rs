@@ -28,6 +28,7 @@ pub const NAMES: &[&str] = &[
     "record_review",
     "open_viewer",
     "anonymize_dataset",
+    "document_text",
 ];
 
 const DEFAULT_OUTPUT_CHARS: usize = 8_000;
@@ -58,6 +59,7 @@ pub async fn call(cfg: &Config, name: &str, args: &Map<String, Value>) -> Option
         "record_review" => record_review(cfg, args),
         "open_viewer" => open_viewer(cfg, args).await,
         "anonymize_dataset" => anonymize_dataset(cfg, args).await,
+        "document_text" => document_text(cfg, args).await,
         _ => return None,
     })
 }
@@ -715,25 +717,91 @@ async fn open_viewer(cfg: &Config, args: &Map<String, Value>) -> Result<ToolOutp
 }
 
 async fn anonymize_dataset(cfg: &Config, args: &Map<String, Value>) -> Result<ToolOutput, String> {
-    let a = Args::new(args, &["dataset", "out", "terms", "kinds", "dpi"])?;
+    let a = Args::new(args, &["dataset", "out", "mode", "terms", "terms_file", "update", "kinds", "dpi"])?;
     let dataset = local_path(cfg, &a.required_string("dataset")?)?;
     let out = writable_path(cfg, &a.required_string("out")?)?;
+    let mode = match a.string("mode")?.as_deref() {
+        None | Some("replace") => anonymize::Mode::Replace,
+        Some("redact") => anonymize::Mode::Redact,
+        Some(m) => return Err(format!("mode must be replace or redact, not {m}")),
+    };
+    let terms_file = match a.string("terms_file")? {
+        Some(p) => Some(local_path(cfg, &p)?),
+        None => None,
+    };
     let opts = anonymize::Options {
         terms: string_list(&a, "terms")?,
         kinds: string_list(&a, "kinds")?,
         dpi: a.count("dpi", 150, 400)? as u32,
+        mode,
+        terms_file,
+        update: a.bool("update")?.unwrap_or(false),
     };
     let report = anonymize::anonymize(&dataset, &out, &opts).await?;
+    // The report counts values by kind; it never contains a real value (nor a fake one).
     let structured = serde_json::to_value(&report).map_err(|e| e.to_string())?;
-    ok(
-        structured.clone(),
-        format!(
-            "Wrote {} redacted copies to {} ({} redactions). Look at a few redacted pages before running models on \
+    let n = report.redactions.values().sum::<usize>();
+    let text = match mode {
+        anonymize::Mode::Redact => format!(
+            "Wrote {} redacted copies to {} ({n} redactions). Look at a few redacted pages before running models on \
              the copy, and use the copy as the dataset. {structured}",
-            report.redacted_documents,
-            report.output,
-            report.redactions.values().sum::<usize>()
+            report.redacted_documents, report.output
         ),
+        anonymize::Mode::Replace => format!(
+            "Wrote {} copies with fake values to {} ({n} values replaced). Next: read a few copies with \
+             document_text and look for real names, firms, addresses or numbers that are left; if you find any, call \
+             anonymize_dataset again with them added to terms and update=true. Then run models on the copy folder, \
+             never on the original. {structured}",
+            report.redacted_documents, report.output
+        ),
+    };
+    ok(structured, text)
+}
+
+/// A document's text, read on this machine: the PDF's own text layer, or Tesseract OCR for scans
+/// and images. For checking anonymized copies before any provider sees them.
+async fn document_text(cfg: &Config, args: &Map<String, Value>) -> Result<ToolOutput, String> {
+    let a = Args::new(args, &["file", "max_chars"])?;
+    let file = local_path(cfg, &a.required_string("file")?)?;
+    let max = a.count("max_chars", 20_000, MAX_OUTPUT_CHARS)?;
+    let is_pdf = file.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf"));
+    let scratch = std::env::temp_dir().join(format!("puffinparse-text-{}", uuid::Uuid::new_v4().simple()));
+    std::fs::create_dir_all(&scratch).map_err(|e| e.to_string())?;
+    let pages = if is_pdf { crate::eval::stext::read(&file, &scratch).await } else { Ok(Vec::new()) };
+    let _ = std::fs::remove_dir_all(&scratch);
+    let pages = pages?;
+    let (route, body) = if !pages.is_empty() && pages.iter().all(|p| p.chars() > 0) {
+        let mut out = String::new();
+        for (i, p) in pages.iter().enumerate() {
+            out.push_str(&format!("--- page {} ---\n", i + 1));
+            let mut line = None;
+            for w in &p.words {
+                if line.is_some() && line != Some(w.line) {
+                    out.push('\n');
+                } else if line.is_some() {
+                    out.push(' ');
+                }
+                out.push_str(&w.text());
+                line = Some(w.line);
+            }
+            out.push('\n');
+        }
+        ("text layer", out)
+    } else {
+        let req = core::DocumentRequest::from_path(&file).model("tesseract/default").timeout_secs(300.0);
+        let resp = core::ocr(req).await.map_err(|e| format!("{e} (needs the local Tesseract engine)"))?;
+        ("tesseract OCR", resp.text)
+    };
+    let total = body.chars().count();
+    let shown: String = body.chars().take(max).collect();
+    let more = if total > max {
+        format!("\n[truncated: {max} of {total} characters; raise max_chars]")
+    } else {
+        String::new()
+    };
+    ok(
+        json!({ "file": file, "source": route, "chars": total }),
+        format!("{} ({route}, read on this machine):\n{shown}{more}", file.display()),
     )
 }
 
@@ -886,20 +954,38 @@ pub(crate) fn definitions(features: Features) -> Vec<Value> {
         t(
             "anonymize_dataset",
             "Anonymize documents locally",
-            "Optional, before any run: make redacted copies of the documents on this machine. Pages are rendered and \
-             read with the local Tesseract engine, and emails, phone numbers, card numbers, IBANs and SSNs (plus dates \
-             or ids if asked, and any terms you pass such as names and companies) are blacked out in new image-only \
-             PDFs. Nothing is sent anywhere. Needs Tesseract and poppler installed. Check a few redacted pages, then use \
-             the output folder as the dataset.",
+            "Before running models on personal documents: make copies on this machine with the personal data \
+             replaced. mode=replace (default) swaps each real value for a consistent fake of the same shape (the same \
+             name gets the same fake name in every document); digital PDFs keep their text layer, scans are OCR'd \
+             with the local Tesseract engine and flattened. Each copy gets an answer key of the fakes inserted, which \
+             analyze_run scores every model against. mode=redact draws black boxes into image-only copies instead. \
+             Emails, phone numbers, card numbers, IBANs, SSNs and account numbers are found by pattern; names, \
+             households, firms and addresses must be passed as terms or in terms_file. Nothing is sent anywhere, and \
+             no real value appears in the result. Needs MuPDF (mutool), poppler and Tesseract.",
             json!({ "type": "object", "properties": {
                 "dataset": { "type": "string", "description": "Local folder of documents." },
-                "out": { "type": "string", "description": "New, empty folder outside the dataset for the redacted copies." },
-                "terms": { "type": "array", "items": { "type": "string" }, "description": "Names, companies, addresses or other phrases to black out." },
+                "out": { "type": "string", "description": "New, empty folder outside the dataset for the copies (or the earlier output, with update=true)." },
+                "mode": { "type": "string", "enum": ["replace", "redact"], "description": "replace (default) or redact." },
+                "terms": { "type": "array", "items": { "type": "string" }, "description": "Names, companies, addresses or other phrases to replace, for every document." },
+                "terms_file": { "type": "string", "description": "Local JSON file of typed terms: {\"terms\": [...], \"documents\": {\"<file>\": [...]}}, each term a string or {\"text\": ..., \"type\": \"person|household|firm|address|term\"}." },
+                "update": { "type": "boolean", "description": "Redo an earlier replace run into the same out folder with the same fakes (after adding terms you found)." },
                 "kinds": { "type": "array", "items": { "type": "string", "enum": anonymize::ALL_KINDS },
-                    "description": "Patterns to detect (default email, phone, card, iban, ssn)." },
-                "dpi": { "type": "integer", "minimum": 72, "maximum": 400, "description": "Rendering resolution (default 150)." }
+                    "description": "Patterns to detect (default email, phone, card, iban, ssn, account)." },
+                "dpi": { "type": "integer", "minimum": 72, "maximum": 400, "description": "Rendering resolution for scans (default 150)." }
             }, "required": ["dataset", "out"] }),
             &writes_local,
+        ),
+        t(
+            "document_text",
+            "Read a document's text locally",
+            "The text of one local document, read on this machine (its PDF text layer, or Tesseract OCR for scans and \
+             images). Use it on anonymized copies to check that no real personal data is left. Only read the original \
+             documents with it if the user has said you may see them: their text then reaches you, the agent.",
+            json!({ "type": "object", "properties": {
+                "file": { "type": "string", "description": "Local document path." },
+                "max_chars": { "type": "integer", "minimum": 1, "maximum": MAX_OUTPUT_CHARS, "description": "Characters to return (default 20000)." }
+            }, "required": ["file"] }),
+            &local,
         ),
     ]
 }
@@ -921,12 +1007,18 @@ run_dataset with dry_run=true; drop any engine the dry run reports as not runnin
 pages=\"1-3\".
 4. Ask me once, in a few lines: what is in the folder, the models you picked and why, the estimated cost and a cap \
 (about 1.5 times the estimate, at least $1), any better model that needs a key (the variable to set in this MCP \
-server's config; never ask me to paste a key into the chat), and anonymize_dataset if the documents look personal. \
-If no key is set, say which variables to set and run the free local engines meanwhile.
-5. After my yes, start run_dataset with max_cost_usd. If I agreed to anonymize, run anonymize_dataset first, check a \
-few redacted pages, and run on its output folder, never on the original one. Call run_status until it is done. Each call waits for the run \
+server's config; never ask me to paste a key into the chat), and, if the documents look personal, that you will \
+first replace the personal data with fake values on this machine (anonymize_dataset). If no key is set, say which \
+variables to set and run the free local engines meanwhile.
+5. After my yes: if the documents are personal, call anonymize_dataset (mode replace) with the names, households, \
+firms and addresses you already know as terms (or my terms_file). Then read three or more of the copies with \
+document_text and look for real personal data that is left; if you find any, add it to terms and call \
+anonymize_dataset again with update=true. Do not read my original documents with document_text unless I said you \
+may. Run on the copy folder, never on the original. Then start run_dataset with max_cost_usd. Call run_status until it is done. Each call waits for the run \
 (up to 30 seconds), so do not sleep or watch files in between.
-6. Call analyze_run. For the documents in review_queue (at least five, or all if fewer), read the original file \
+6. Call analyze_run. If it reports known_answers (copies made by anonymize_dataset carry an answer key of the fake \
+values inserted), treat them as the main accuracy measure: they are exact checks, not agreement. For the documents \
+in review_queue (at least five, or all if fewer), read the original file \
 yourself, call get_output, compare each model with the page and record_review a verdict with a short note.
 7. Call analyze_run with write_report=true and your conclusion, then tell me briefly: the model to use and the \
 runner-up, why (errors you saw, agreement, failures), cost per 1,000 pages (per month too if I gave a volume), \

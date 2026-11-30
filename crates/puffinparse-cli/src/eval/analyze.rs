@@ -12,12 +12,16 @@
 //! 2. **Reviews.** The agent (reading the original page itself) or the user in the viewer records a
 //!    verdict per document and model: `correct`, `minor_errors`, `major_errors` or `unusable`.
 //! 3. **Ground truth**, when the dataset has `<file>.truth.md` files: the benchmark's scorer.
+//! 4. **Known answers**, when the dataset was made by `eval anonymize --mode replace`: every fake
+//!    value inserted is listed in `<file>.answers.json`, and each model is checked for it exactly
+//!    (after the benchmark's normalisation). This is accuracy on the values that matter most in
+//!    personal documents (names, account numbers, amounts of identity), with no judgement involved.
 //!
 //! Plus the plain operational facts: failures, empty outputs, latency, real cost per page and the
 //! monthly cost at the user's volume.
 
 use super::run::{self, CallRecord, RunManifest};
-use puffinparse_core::bench::{normalize, score, NormalizeOptions};
+use puffinparse_core::bench::{normalize, score, score_rules, NormalizeOptions, Rule};
 use puffinparse_core::{self as core, Mode};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -118,6 +122,18 @@ pub struct ReviewTally {
     pub unusable: usize,
 }
 
+/// Found / total known values for one model, overall and per kind of value.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct KnownAnswers {
+    pub documents: usize,
+    pub found: u32,
+    pub total: u32,
+    /// `found / total`.
+    pub rate: f64,
+    /// Per kind (person, account, ssn, …): `[found, total]`.
+    pub by_kind: BTreeMap<String, [u32; 2]>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct TruthScore {
     pub documents: usize,
@@ -154,6 +170,8 @@ pub struct ModelReport {
     pub outlier_docs: usize,
     pub reviews: ReviewTally,
     pub truth: Option<TruthScore>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub known_answers: Option<KnownAnswers>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -172,6 +190,9 @@ pub struct DocReport {
     pub agreement: BTreeMap<String, f64>,
     pub reviews: BTreeMap<String, Review>,
     pub has_truth: bool,
+    /// Per model: known values found / total, when the document has an answer key.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub known_answers: BTreeMap<String, [u32; 2]>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -287,6 +308,7 @@ pub fn analyze_with(
     let mut numbers_sum: HashMap<&str, Vec<f64>> = HashMap::new();
     let mut outlier_count: HashMap<&str, usize> = HashMap::new();
     let mut truth_scores: HashMap<&str, (Vec<f64>, Vec<f64>)> = HashMap::new();
+    let mut known: HashMap<&str, KnownAnswers> = HashMap::new();
     let mut per_doc = Vec::new();
 
     for doc in &manifest.docs {
@@ -295,6 +317,13 @@ pub fn analyze_with(
         let mut failed = Vec::new();
         let mut empty = Vec::new();
         let truth = doc.truth.as_ref().and_then(|t| std::fs::read_to_string(root.join(t)).ok());
+        let answers: Vec<Rule> = doc
+            .answers
+            .as_ref()
+            .and_then(|a| std::fs::read_to_string(root.join(a)).ok())
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_default();
+        let mut doc_known = BTreeMap::new();
         for m in models {
             let rec = results.get(&(m.clone(), doc.id.clone()));
             match rec {
@@ -304,6 +333,24 @@ pub fn analyze_with(
                         empty.push(m.clone());
                     }
                     if let Some(text) = read_output(dir, r) {
+                        if !answers.is_empty() {
+                            let sc = score_rules(&text, &answers, NormalizeOptions::default());
+                            let k = known.entry(m.as_str()).or_default();
+                            k.documents += 1;
+                            k.found += sc.passed;
+                            k.total += sc.total;
+                            let failed: std::collections::HashSet<&str> =
+                                sc.failures.iter().map(|f| f.id.as_str()).collect();
+                            for rule in &answers {
+                                let kind = rule.id.rsplit_once('-').map_or(rule.id.as_str(), |(k, _)| k).to_string();
+                                let e = k.by_kind.entry(kind).or_insert([0, 0]);
+                                e[1] += 1;
+                                if !failed.contains(rule.id.as_str()) {
+                                    e[0] += 1;
+                                }
+                            }
+                            doc_known.insert(m.clone(), [sc.passed, sc.total]);
+                        }
                         if let Some(t) = &truth {
                             let e = truth_scores.entry(m.as_str()).or_default();
                             let wf1 = bag_f1(&tokens(&text).words, &tokens(t).words).unwrap_or(1.0);
@@ -378,6 +425,7 @@ pub fn analyze_with(
             agreement: doc_agreement,
             reviews: doc_reviews,
             has_truth: truth.is_some(),
+            known_answers: doc_known,
         });
     }
 
@@ -407,6 +455,10 @@ pub fn analyze_with(
             char_similarity: mean(c).map(|x| round(x, 3)),
             word_f1: round(mean(w).unwrap_or(0.0), 3),
         });
+        let known_answers = known.get(m.as_str()).cloned().map(|mut k| {
+            k.rate = if k.total > 0 { round(k.found as f64 / k.total as f64, 3) } else { 1.0 };
+            k
+        });
         per_model.push(ModelReport {
             model: m.clone(),
             verification: super::recommend::verification(m.split('/').next().unwrap_or("")),
@@ -430,6 +482,7 @@ pub fn analyze_with(
             outlier_docs: outlier_count.get(m.as_str()).copied().unwrap_or(0),
             reviews: tally,
             truth,
+            known_answers,
         });
     }
 
@@ -452,6 +505,14 @@ pub fn analyze_with(
     }
     if per_doc.iter().any(|d| d.has_truth) {
         notes.push("Documents with a .truth.md reference are also scored against it (truth).".into());
+    }
+    if per_doc.iter().any(|d| !d.known_answers.is_empty()) {
+        notes.push(
+            "These documents carry an answer key from anonymize (replace): known_answers is the share of the inserted \
+             values (names, account numbers, …) each model reproduced exactly. It is real accuracy on the values that \
+             matter, independent of the other models."
+                .into(),
+        );
     }
     if monthly_pages.is_none() {
         notes.push("Pass monthly_pages in the run's requirements to project a monthly cost.".into());
@@ -506,11 +567,20 @@ pub fn render_report(a: &Analysis, conclusion: Option<&str>) -> String {
     }
     s.push_str("## Results\n\n");
     let has_truth = a.per_model.iter().any(|m| m.truth.is_some());
-    s.push_str("| Model | OK | Failed | Agreement | Numbers | Reviewed correct |");
+    let has_known = a.per_model.iter().any(|m| m.known_answers.is_some());
+    s.push_str("| Model | OK | Failed |");
+    if has_known {
+        s.push_str(" Known values |");
+    }
+    s.push_str(" Agreement | Numbers | Reviewed correct |");
     if has_truth {
         s.push_str(" Truth (words) |");
     }
-    s.push_str(" p50 | p95 | $/1k pages | Monthly | Status |\n|---|---:|---:|---:|---:|---:|");
+    s.push_str(" p50 | p95 | $/1k pages | Monthly | Status |\n|---|---:|---:|");
+    if has_known {
+        s.push_str("---:|");
+    }
+    s.push_str("---:|---:|---:|");
     if has_truth {
         s.push_str("---:|");
     }
@@ -518,15 +588,15 @@ pub fn render_report(a: &Analysis, conclusion: Option<&str>) -> String {
     for m in &a.per_model {
         let reviewed =
             if m.reviews.reviewed > 0 { format!("{}/{}", m.reviews.correct, m.reviews.reviewed) } else { "–".into() };
-        s.push_str(&format!(
-            "| `{}` | {} | {} | {} | {} | {} |",
-            m.model,
-            m.ok,
-            m.failed + m.missing,
-            pct(m.agreement),
-            pct(m.numbers_agreement),
-            reviewed
-        ));
+        s.push_str(&format!("| `{}` | {} | {} |", m.model, m.ok, m.failed + m.missing));
+        if has_known {
+            let k = m.known_answers.as_ref();
+            s.push_str(&format!(
+                " {} |",
+                k.map_or("–".to_string(), |k| format!("{} ({}/{})", pct(Some(k.rate)), k.found, k.total))
+            ));
+        }
+        s.push_str(&format!(" {} | {} | {} |", pct(m.agreement), pct(m.numbers_agreement), reviewed));
         if has_truth {
             s.push_str(&format!(" {} |", pct(m.truth.as_ref().map(|t| t.word_f1))));
         }
@@ -594,6 +664,14 @@ mod tests {
             std::fs::write(dir.join(d), tiny_pdf(1)).unwrap();
         }
         std::fs::write(dir.join("a.pdf.truth.md"), "Invoice 1234 total 56.78 paid").unwrap();
+        // An answer key, as `eval anonymize --mode replace` writes it: one value the models got
+        // right ("hello") and one they all missed.
+        std::fs::write(
+            dir.join("b.pdf.answers.json"),
+            r#"[{"id": "person-1", "type": "present", "text": "Hello"},
+                {"id": "account-1", "type": "present", "text": "7731-4092"}]"#,
+        )
+        .unwrap();
         let spec = RunSpec {
             dataset: dir.clone(),
             models: vec!["reducto".into(), "extend".into(), "llamaparse".into()],
@@ -668,6 +746,15 @@ mod tests {
         assert_eq!((ex.ok, ex.failed), (1, 1));
         // The failed document first, then the most disagreed-on one.
         assert_eq!(a.review_queue, ["b.pdf", "a.pdf"]);
+        // Known answers: checked on b.pdf only, per model and per kind; the failed call is not counted.
+        let k = rd.known_answers.as_ref().unwrap();
+        assert_eq!((k.documents, k.found, k.total, k.rate), (1, 1, 2, 0.5));
+        assert_eq!(k.by_kind["person"], [1, 1]);
+        assert_eq!(k.by_kind["account"], [0, 1]);
+        assert!(ex.known_answers.is_none(), "extend failed on b.pdf");
+        let doc_b = a.per_doc.iter().find(|d| d.id == "b.pdf").unwrap();
+        assert_eq!(doc_b.known_answers["reducto/standard"], [1, 2]);
+        assert!(render_report(&a, None).contains("| Known values |"));
 
         // A review takes a document out of the queue and shows in the tally and the report.
         record_review(&dir, "a.pdf", "llamaparse", "major_errors", "misreads digits", "agent").unwrap();

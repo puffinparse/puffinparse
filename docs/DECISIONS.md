@@ -533,3 +533,36 @@ view tests cover the local one. Wheels grow by the CLI's size (about 6 MB compre
 still builds the SDK alone. The website loads one more code path (review mode) that it never
 enters.
 
+## ADR-30: Anonymization replaces personal data with consistent fakes and keeps the text layer
+
+**Status:** accepted, 2026-11-30.
+
+**Context.** `eval anonymize` drew black boxes into image-only copies. Every copy became a scan,
+which changes what a parser is tested on (digital PDFs and scans parse very differently), the boxes
+destroyed the values a user most needs extracted correctly, and the run still had no ground truth:
+`eval analyze` could only say where models disagree.
+
+**Decision.**
+- Replace mode is the default. Each detected value is swapped for a fake derived from a per-output
+  key and the real value (SHA-256), so the same value gets the same fake everywhere, while the fake
+  reveals nothing without the key. Fakes keep the original's shape and are chosen never to be real
+  (9xx SSNs, 555-01xx phone numbers, test card prefixes with valid check digits, `example.*`
+  emails). Names are replaced word by word, so variants of one name agree.
+- Digital PDFs are edited with MuPDF's `mutool`, run as a separate program like poppler and
+  Tesseract: a redaction removes the original characters and the fake is written at the same
+  baseline in the closest standard font. A document with any page lacking a text layer goes through
+  the OCR route and is flattened to pixels, so no page is left unedited.
+- Every inserted fake is written as a benchmark `present` rule in `<copy>.answers.json`; `eval
+  analyze` scores each model against it with the benchmark's rule checker (`known_answers`).
+- Detection stays local: patterns plus the user's typed terms (a terms file can give names per
+  document). The agent reviews the *copies* with `document_text` and adds what it finds; it reads the
+  originals only if the user allows it. The real-to-fake mapping stays in the output's hidden
+  folder, and no tool result contains a real value.
+- Redact mode remains for users who want image-only copies or have no MuPDF.
+
+**Consequences.** Replace mode needs `mutool` installed. Fakes are written in standard fonts, so a
+copy can differ slightly in look from the original; the text and layout a parser sees are kept.
+MuPDF's own reading order places the fakes at the end of each page's text (poppler and layout-based
+parsers read them in place); inserting them at the original's position in the content stream is a
+later improvement.
+

@@ -11,6 +11,20 @@ Python package `puffinparse` share a single version. Entries before the rename s
 
 ### Added
 
+- `eval anonymize --mode replace`, now the default: personal data is replaced with consistent fakes
+  of the same shape instead of black boxes. Digital PDFs keep their text layer (the original
+  characters are removed with MuPDF's `mutool` and the fake is written in their place); scanned
+  pages are OCR'd and flattened as before. Each copy gets an answer key, `<copy>.answers.json`, and
+  `eval analyze` / `analyze_run` report `known_answers`: how many of the inserted values each model
+  reproduced, overall and per kind. New: typed terms (`--terms-file`, person / household / firm /
+  address), an `account` kind (account numbers after a cue word such as "Account" or "Acct"),
+  possessives ("Doe's") matched with their name, and `--update` to redo a run with the same fakes.
+  `--mode redact` keeps the image-only black-box copies. See ADR-30.
+- MCP tool `document_text`: a document's text read locally (text layer, or Tesseract for scans),
+  for checking anonymized copies. `anonymize_dataset` gains `mode`, `terms_file` and `update`, and
+  the `find_best_model` prompt now anonymizes by replacement, has the agent check the copies, and
+  treats `known_answers` as the main accuracy measure.
+
 - Finding the best model takes one sentence to your agent ("use puffinparse to find the best model for
   our documents in ~/docs"). The agent no longer asks about volume, budget, error tolerance, which
   models or how to pay: it shortlists from what it sees and what you said, and asks once to approve

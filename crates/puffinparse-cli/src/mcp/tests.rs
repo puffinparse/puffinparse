@@ -181,7 +181,8 @@ async fn initialize_then_list_tools() {
             "get_output",
             "record_review",
             "open_viewer",
-            "anonymize_dataset"
+            "anonymize_dataset",
+            "document_text"
         ]
     );
     for t in tools {
@@ -243,7 +244,7 @@ async fn modern_stateless_requests() {
     assert_eq!(list["result"]["resultType"], "complete");
     assert_eq!(list["result"]["cacheScope"], "public");
     assert!(list["result"]["ttlMs"].is_u64());
-    assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 15);
+    assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 16);
 
     let mut params = modern_meta();
     params["name"] = json!("list_models");
