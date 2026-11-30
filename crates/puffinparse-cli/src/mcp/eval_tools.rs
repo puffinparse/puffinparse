@@ -251,8 +251,8 @@ fn recommend_models(cfg: &Config, args: &Map<String, Value>) -> Result<ToolOutpu
     ok(
         structured.clone(),
         format!(
-            "{table}\nPick up to four of these whose key is ready, plus a free local engine, and call run_dataset \
-             with dry_run=true. Then ask the user one question: run them for the estimated cost, with a cap? Name \
+            "{table}\nPick up to four of these whose key is ready, plus a free local engine if one is running, and \
+             call run_dataset with dry_run=true. Then ask the user one question: run them for the estimated cost, with a cap? Name \
              any model that would rank higher if its key were set, and the variable to set.\n\n{structured}"
         ),
     )
@@ -354,7 +354,14 @@ fn run_dataset(cfg: &Config, args: &Map<String, Value>) -> Result<ToolOutput, St
             est.calls,
             est.total_usd,
             if missing.is_empty() { String::new() } else { format!(" Missing keys: {}.", missing.join(", ")) },
-            if down.is_empty() { String::new() } else { format!(" Not running: {}.", down.join("; ")) }
+            if down.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    " Not running (drop them from models, or start them, before the real run): {}.",
+                    down.join("; ")
+                )
+            }
         );
         return ok(json!({ "dry_run": true, "plan": plan_json }), text);
     }
@@ -909,14 +916,15 @@ forms, handwriting, other languages).{REQUIREMENTS}
 2. Call recommend_models with what you saw and anything I already said. Do not ask me about volume, budget or \
 error tolerance; the defaults are fine. Respect anything I said about zero data retention or keeping documents on \
 my machine.
-3. Pick up to four shortlisted models whose key is ready, plus a free local engine, and call run_dataset with \
-dry_run=true. For a large folder (over about 30 documents or 300 pages) plan a first pass on 20 documents, \
+3. Pick up to four shortlisted models whose key is ready, plus a free local engine if one is running, and call \
+run_dataset with dry_run=true; drop any engine the dry run reports as not running. For a large folder (over about 30 documents or 300 pages) plan a first pass on 20 documents, \
 pages=\"1-3\".
 4. Ask me once, in a few lines: what is in the folder, the models you picked and why, the estimated cost and a cap \
 (about 1.5 times the estimate, at least $1), any better model that needs a key (the variable to set in this MCP \
 server's config; never ask me to paste a key into the chat), and anonymize_dataset if the documents look personal. \
 If no key is set, say which variables to set and run the free local engines meanwhile.
-5. After my yes, start run_dataset with max_cost_usd. Call run_status until it is done. Each call waits for the run \
+5. After my yes, start run_dataset with max_cost_usd. If I agreed to anonymize, run anonymize_dataset first, check a \
+few redacted pages, and run on its output folder, never on the original one. Call run_status until it is done. Each call waits for the run \
 (up to 30 seconds), so do not sleep or watch files in between.
 6. Call analyze_run. For the documents in review_queue (at least five, or all if fewer), read the original file \
 yourself, call get_output, compare each model with the page and record_review a verdict with a short note.
