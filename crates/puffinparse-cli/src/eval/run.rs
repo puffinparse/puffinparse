@@ -943,6 +943,24 @@ mod tests {
     }
 
     #[test]
+    fn an_unpriced_deployment_is_listed_and_needs_a_cap() {
+        if std::env::var("AZURE_OPENAI_MODEL").is_ok() {
+            return; // the deployment is priced from the environment then
+        }
+        let dir = dataset(2);
+        let (_, m) = plan(&spec(&dir, &["azure_openai/Prod-Luna", "tesseract"]), &Via::Keys).unwrap();
+        // The deployment name keeps its case through planning.
+        assert_eq!(m.models, ["azure_openai/Prod-Luna", "tesseract/default"]);
+        assert_eq!(m.estimate.unpriced_models, ["azure_openai/Prod-Luna"]);
+        assert!(m.estimate.per_model["azure_openai/Prod-Luna"].usd.is_none());
+        assert_eq!(m.estimate.total_usd, 0.0);
+        let e = check_budget(&m.estimate, None).unwrap_err();
+        assert!(e.contains("azure_openai/Prod-Luna with no list price"), "{e}");
+        assert!(check_budget(&m.estimate, Some(1.0)).is_ok());
+        assert!(plan(&spec(&dir, &["azure_openai/bad name"]), &Via::Keys).is_err());
+    }
+
+    #[test]
     fn a_moved_dataset_still_finds_its_documents() {
         // Canonical, so the prefix matches the run folder's own (canonical) path on macOS, where
         // the temp dir is a symlink into /private.

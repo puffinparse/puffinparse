@@ -59,8 +59,13 @@ fn parse_embedded() -> BTreeMap<String, PriceEntry> {
 }
 
 /// Price per page for a fully-qualified model in `mode`, if known.
+///
+/// An Azure OpenAI deployment (`azure_openai/<deployment>`) has no entry of its own unless one is
+/// set with [`set_prices`]; it is priced as the OpenAI model named in `AZURE_OPENAI_MODEL`, and is
+/// unpriced (`None`) when that is unset or unknown.
 pub fn price_per_page(model: &str, mode: Mode) -> Option<f64> {
-    table().read().ok()?.get(model).and_then(|e| e.for_mode(mode))
+    let listed = table().read().ok()?.get(model).and_then(|e| e.for_mode(mode));
+    listed.or_else(|| crate::providers::azure_openai::per_page_estimate(model))
 }
 
 /// Snapshot of the whole table.
@@ -114,8 +119,18 @@ mod tests {
 
     #[test]
     fn every_registered_model_has_a_price_for_each_mode() {
+        let all = all_prices();
         for p in crate::model::PROVIDERS {
             for m in p.models {
+                if m.model == crate::model::DEPLOYMENT_PLACEHOLDER {
+                    // Priced per deployment from its base model (see `price_per_page`); the entry
+                    // only documents that.
+                    let e =
+                        all.get(&m.qualified()).unwrap_or_else(|| panic!("no pricing.json entry: {}", m.qualified()));
+                    assert!(e.parse.is_none() && e.ocr.is_none() && e.extract.is_none(), "{}", m.qualified());
+                    assert!(e.source.as_deref().is_some_and(|s| s.contains("AZURE_OPENAI_MODEL")));
+                    continue;
+                }
                 for mode in m.modes {
                     assert!(price_per_page(&m.qualified(), *mode).is_some(), "missing price: {} {mode}", m.qualified());
                 }
