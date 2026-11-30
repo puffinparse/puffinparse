@@ -4,6 +4,9 @@
 //! folder, with `/` separators, so ids stay readable and stable across runs. Hidden files and
 //! folders are skipped, which also skips the `.puffinparse/` folder that runs write into.
 //!
+//! Optional answer key: `<file>.answers.json` (benchmark `present` rules), written next to each
+//! copy by `eval anonymize --mode replace`; `eval analyze` checks every model for those values.
+//!
 //! Optional ground truth: a reference transcript next to a document, `<file>.truth.md` (for
 //! `invoices/a.pdf`: `invoices/a.pdf.truth.md`) or `<stem>.truth.md` (`invoices/a.truth.md`). When
 //! present, `eval analyze` scores each model against it as well as against the other models.
@@ -40,6 +43,10 @@ pub struct DatasetDoc {
     /// Reference transcript, relative to the dataset folder.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub truth: Option<String>,
+    /// Answer key (`<file>.answers.json`, benchmark rules) written by `eval anonymize --mode replace`:
+    /// the fake values inserted, which every model's output is checked for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answers: Option<String>,
 }
 
 impl DatasetDoc {
@@ -199,7 +206,8 @@ fn document(root: &Path, id: &str, meta: &std::fs::Metadata) -> Result<DatasetDo
         None
     };
     let truth = truth_for(root, id);
-    Ok(DatasetDoc { id: id.to_string(), kind, bytes: meta.len(), pages, truth })
+    let answers = Some(format!("{id}.answers.json")).filter(|a| root.join(a).is_file());
+    Ok(DatasetDoc { id: id.to_string(), kind, bytes: meta.len(), pages, truth, answers })
 }
 
 fn truth_for(root: &Path, id: &str) -> Option<String> {
@@ -273,7 +281,14 @@ mod tests {
 
     #[test]
     fn billed_pages_follow_the_selection() {
-        let d = DatasetDoc { id: "a.pdf".into(), kind: "pdf".into(), bytes: 1, pages: Some(10), truth: None };
+        let d = DatasetDoc {
+            id: "a.pdf".into(),
+            kind: "pdf".into(),
+            bytes: 1,
+            pages: Some(10),
+            truth: None,
+            answers: None,
+        };
         assert_eq!(d.billed_pages(None), 10);
         let sel = puffinparse_core::util::parse_page_ranges("1-3").unwrap();
         assert_eq!(d.billed_pages(Some(&sel)), 3);

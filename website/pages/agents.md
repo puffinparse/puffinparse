@@ -100,7 +100,8 @@ stdio, built into the CLI. It gives an agent five tools for single documents and
 | `get_output` | One document's output from every model, next to the path of the original. |
 | `record_review` | `doc`, `model`, `verdict` (`correct`, `minor_errors`, `major_errors`, `unusable`), `notes`. |
 | `open_viewer` | Starts the local viewer for a run and returns its link. |
-| `anonymize_dataset` | `dataset`, `out`, optional `terms`, `kinds`. Redacted copies made on your machine (see below). |
+| `anonymize_dataset` | `dataset`, `out`, optional `mode` (`replace` or `redact`), `terms`, `terms_file`, `update`, `kinds`. Copies with the personal data replaced (or blacked out), made on your machine (see below). |
+| `document_text` | `file`. A document's text, read on your machine (its text layer, or OCR for scans), so the agent can check anonymized copies. |
 
 `file` is a local path (absolute is safest) or a public http(s) URL. Long output is cut at
 `max_chars` (default 40,000) with a note saying how to fetch the rest. Provider failures come back
@@ -215,12 +216,32 @@ document next to every model's output, rendered, as Markdown, or as a diff again
 and lets you record your own verdicts. It listens on `127.0.0.1` only, behind a random link, and
 serves only the documents in that run.
 
-**Anonymizing** (`anonymize_dataset`, or `puffinparse eval anonymize`) runs Tesseract on your
-machine, finds email addresses, phone numbers, card numbers, IBANs and US social security numbers
-(dates and other long numbers on request), plus any names or words you list, and writes copies
-with those words blacked out. The copies are image-only PDFs, so no hidden text layer survives. It
-needs Tesseract and `pdftoppm` (poppler), which also burns the boxes into the page pixels. Detection is pattern-based, so check a few
-pages before you rely on it: names are only removed if you list them.
+**Anonymizing** (`anonymize_dataset`, or `puffinparse eval anonymize`) happens on your machine,
+before any provider sees a document. It finds email addresses, phone numbers, card numbers, IBANs,
+US social security numbers and account numbers (dates and other long ids on request), plus the
+names, households, firms and addresses you list, and by default **replaces** each with a
+consistent fake of the same shape:
+
+- The same real value gets the same fake in every document ("Jane Doe", "Ms. Doe" and "DOE, JANE"
+  all agree). SSNs use the never-issued 9xx range, phone numbers the 555-01xx fiction range, card
+  numbers a test prefix with a valid check digit, emails the reserved `example.com` domains.
+- Digital PDFs keep their text layer: the original characters are removed (not covered) and the
+  fake is written at the same position in the closest standard font. Scanned pages are read with
+  Tesseract, and the fakes are drawn into the image, which is then flattened.
+- Each copy gets an answer key, `<copy>.answers.json`, listing the fakes inserted.
+  `analyze_run` checks every model's output for them: **real accuracy on your own documents**
+  (names, account numbers, amounts of identity), with no reference transcript needed.
+- The real-to-fake mapping stays in the output's hidden `.puffinparse-anonymize/` folder. No tool
+  result contains a real value.
+
+Names are only found if you list them: pass `terms`, or a terms file with one list for every
+document and one per document (`{"terms": [...], "documents": {"<file>": [...]}}`, each term a
+string or `{"text": "...", "type": "person|household|firm|address|term"}`). The agent then reads a
+few copies with `document_text`, adds anything it finds that still looks real, and runs again with
+`update` (same fakes). It reads the copies, not your originals, unless you tell it it may.
+
+`mode: "redact"` keeps the earlier behaviour: black boxes in image-only copies. Replace mode needs
+MuPDF's `mutool`, plus Tesseract and `pdftoppm` (poppler) for scans; redact mode needs the last two.
 
 **What the analysis is.** With no reference transcripts, a model is judged by how much it agrees
 with the other models on the same document (word and number overlap), by its failures, and by
@@ -228,7 +249,8 @@ what the agent and you see when checking documents by hand. Agreement points at 
 not accuracy: if most models make the same mistake, the one that got it right looks like the odd
 one out, which is why the agent reads the disagreeing documents itself. If you add a reference
 transcript next to a document (`invoice.pdf.truth.md` or `invoice.truth.md`), each model is also
-scored against it.
+scored against it, and copies made by `anonymize_dataset` are scored against their answer keys
+(`known_answers`).
 
 **Paying through a gateway.** Instead of a key per provider, `via: "gateway"` (or `--gateway` on
 the CLI) sends each document to a PuffinParse gateway (`puffinparse serve`, see
