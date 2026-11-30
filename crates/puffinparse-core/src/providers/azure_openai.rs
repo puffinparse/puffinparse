@@ -1,0 +1,439 @@
+//! Azure OpenAI vision-LLM document parsing through the v1 Responses API
+//! (`POST {endpoint}/openai/v1/responses`).
+//!
+//! The model part of `azure_openai/<deployment>` is the caller's **deployment name**, sent as the
+//! body's `model` with its case kept (see [`crate::model::DEPLOYMENT_PROVIDERS`]). The key goes in
+//! the `api-key` header. Everything else (the `input_file` / `input_image` document part, the
+//! prompt, strict structured outputs, response parsing) is the [`super::openai`] call, shared
+//! through [`openai::respond_at`].
+//!
+//! A deployment name does not say which model it runs, so pricing and the `temperature` /
+//! `reasoning` choice come from the optional base model: `provider_options.base_model`, else
+//! `AZURE_OPENAI_MODEL`. Known to the openai price table, it prices the call from its token
+//! usage; otherwise the cost is unknown (`None`) and neither sampling field is sent.
+
+use super::openai::{self, Auth, Target};
+use super::vlm::{self, Answer, Completion};
+use crate::error::{Error, Result};
+use crate::provider::{self, Provider};
+use crate::types::{DocumentRequest, ExtractRequest, ExtractResponse, Mode, ParseResponse};
+use async_trait::async_trait;
+use serde_json::Value;
+
+pub const NAME: &str = "azure_openai";
+const ENV_KEY: &str = "AZURE_OPENAI_API_KEY";
+const ENV_ENDPOINT: &str = "AZURE_OPENAI_ENDPOINT";
+/// The OpenAI model a deployment runs, e.g. `gpt-5.6-luna` (pricing and sampling only).
+pub const ENV_MODEL: &str = "AZURE_OPENAI_MODEL";
+/// `provider_options` key overriding [`ENV_MODEL`] per call; consumed, never forwarded.
+const OPT_BASE_MODEL: &str = "base_model";
+const KEY_HEADER: &str = "api-key";
+
+/// Modes this provider serves; mirrors the registry entry in `model.rs`.
+pub const MODES: &[Mode] = &[Mode::Parse, Mode::Ocr, Mode::Extract];
+
+#[derive(Debug, Default, Clone, Copy)]
+pub struct AzureOpenAi;
+
+#[async_trait]
+impl Provider for AzureOpenAi {
+    fn name(&self) -> &'static str {
+        NAME
+    }
+
+    async fn parse(&self, request: &DocumentRequest, model: &str) -> Result<ParseResponse> {
+        let prompt = vlm::parse_prompt(request, Answer::Json);
+        let base = base_model(request);
+        let call =
+            respond(request, model, base.as_deref(), &prompt, openai::PARSE_SCHEMA_NAME, vlm::pages_schema()).await?;
+        let cost = call_cost(base.as_deref(), &call);
+        let mut resp = vlm::parse_response(NAME, &[], request, model, call);
+        resp.usage.provider_cost_usd = cost;
+        Ok(resp)
+    }
+
+    async fn extract(&self, request: &ExtractRequest, model: &str) -> Result<ExtractResponse> {
+        let prompt = vlm::extract_prompt(request, Answer::Json);
+        let base = base_model(&request.document);
+        let call = respond(
+            &request.document,
+            model,
+            base.as_deref(),
+            &prompt,
+            openai::EXTRACT_SCHEMA_NAME,
+            request.schema.clone(),
+        )
+        .await?;
+        let cost = call_cost(base.as_deref(), &call);
+        let mut resp = vlm::extract_response(NAME, &[], request, model, call);
+        resp.usage.provider_cost_usd = cost;
+        Ok(resp)
+    }
+}
+
+async fn respond(
+    request: &DocumentRequest,
+    deployment: &str,
+    base: Option<&str>,
+    prompt: &str,
+    schema_name: &str,
+    schema: Value,
+) -> Result<Completion> {
+    check_deployment(deployment)?;
+    let api_key = provider::resolve_api_key(request, ENV_KEY, NAME)?;
+    let target = target(request, &api_key, base)?;
+    openai::respond_at(&target, request, deployment, prompt, schema_name, schema).await
+}
+
+/// The call's destination: `{endpoint}/openai/v1/responses` with the `api-key` header.
+fn target<'a>(request: &DocumentRequest, api_key: &'a str, base: Option<&'a str>) -> Result<Target<'a>> {
+    Ok(Target {
+        name: NAME,
+        url: format!("{}/openai/v1/responses", resolve_endpoint(request)?),
+        auth: Auth::Header(KEY_HEADER, api_key),
+        sampling_model: base,
+        private_options: &[OPT_BASE_MODEL],
+    })
+}
+
+/// The registry placeholder (`azure_openai/<deployment>`, what a bare `azure_openai` resolves to)
+/// is not a deployment; ask for the real name instead of sending it.
+fn check_deployment(deployment: &str) -> Result<()> {
+    if crate::model::valid_deployment_name(deployment) {
+        return Ok(());
+    }
+    Err(Error::input(format!(
+        "azure_openai needs your deployment name as the model: azure_openai/<deployment-name> (got '{deployment}')"
+    ))
+    .with_provider(NAME))
+}
+
+/// Endpoint: request `base_url`, then `AZURE_OPENAI_ENDPOINT`. There is no default.
+fn resolve_endpoint(request: &DocumentRequest) -> Result<String> {
+    let endpoint = normalize_endpoint(&provider::resolve_base_url(request, ENV_ENDPOINT, ""));
+    if endpoint.is_empty() {
+        return Err(Error::authentication(format!(
+            "no endpoint for azure_openai: set {ENV_ENDPOINT} (e.g. https://<resource>.openai.azure.com) or pass base_url"
+        ))
+        .with_provider(NAME));
+    }
+    Ok(endpoint)
+}
+
+/// `https://<resource>.openai.azure.com` (or `.cognitiveservices.azure.com`), tolerating a
+/// trailing `/` and a trailing `/openai` or `/openai/v1` as copied from the portal.
+fn normalize_endpoint(raw: &str) -> String {
+    let mut e = raw.trim().trim_end_matches('/');
+    for suffix in ["/openai/v1", "/openai"] {
+        if let Some(stripped) = e.strip_suffix(suffix) {
+            e = stripped.trim_end_matches('/');
+            break;
+        }
+    }
+    e.to_string()
+}
+
+/// The OpenAI model behind the deployment: `provider_options.base_model`, else `AZURE_OPENAI_MODEL`.
+fn base_model(request: &DocumentRequest) -> Option<String> {
+    let from_request =
+        request.option(OPT_BASE_MODEL).and_then(Value::as_str).filter(|m| !m.trim().is_empty()).map(str::to_string);
+    from_request.or_else(env_base_model).and_then(|m| clean_base_model(&m))
+}
+
+fn env_base_model() -> Option<String> {
+    std::env::var(ENV_MODEL).ok()
+}
+
+/// Lowercase, trimmed, with an optional `openai/` prefix dropped; `None` when empty.
+fn clean_base_model(m: &str) -> Option<String> {
+    let m = m.trim().to_ascii_lowercase();
+    let m = m.strip_prefix("openai/").unwrap_or(&m).trim().to_string();
+    (!m.is_empty()).then_some(m)
+}
+
+/// Exact cost from token usage at the base model's OpenAI list price; `None` when it is unknown.
+fn call_cost(base: Option<&str>, call: &Completion) -> Option<f64> {
+    openai::provider_cost(base?, call.input_tokens, call.output_tokens)
+}
+
+/// Per-page estimate for `azure_openai/<deployment>` from `AZURE_OPENAI_MODEL` (the fallback in
+/// [`crate::pricing::price_per_page`]); `None` for other models or an unknown base model.
+pub(crate) fn per_page_estimate(qualified: &str) -> Option<f64> {
+    qualified.strip_prefix("azure_openai/")?;
+    estimate_for_base(env_base_model().as_deref())
+}
+
+fn estimate_for_base(base: Option<&str>) -> Option<f64> {
+    openai::per_page_estimate(&clean_base_model(base?)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::error::ErrorKind;
+    use crate::types::BlockType;
+    use serde_json::json;
+
+    const PARSE_FIXTURE: &str = include_str!("../../tests/fixtures/azure_openai_responses_parse.json");
+
+    fn pdf_request() -> DocumentRequest {
+        DocumentRequest::from_bytes(bytes::Bytes::from_static(b"%PDF-1.7 fake"), "report.pdf")
+            .model("azure_openai/Prod-Luna")
+    }
+
+    #[test]
+    fn normalizes_parse_fixture() {
+        let raw: Value = serde_json::from_str(PARSE_FIXTURE).unwrap();
+        let text = openai::output_text_for(NAME, &raw).unwrap();
+        let data: Value = serde_json::from_str(&text).unwrap();
+        let call = Completion::new(raw, data);
+        assert_eq!(call.id, "resp_00000000000000000000000000000000");
+        assert_eq!((call.input_tokens, call.output_tokens), (2840, 366));
+
+        let cost = call_cost(Some("gpt-5.6-luna"), &call);
+        let resp = vlm::parse_response(NAME, &[], &pdf_request(), "Prod-Luna", call);
+        assert_eq!(resp.provider, NAME);
+        assert_eq!(resp.pages.len(), 2);
+        assert_eq!(resp.usage.pages, 2);
+        assert!(resp.pages[0].markdown.starts_with("# Quarterly Report"));
+        assert_eq!(resp.pages[0].blocks.len(), 1);
+        assert_eq!(resp.pages[0].blocks[0].block_type, BlockType::Text);
+        assert!(resp.pages[1].markdown.contains("| North | 1,200 | 1,350 |"));
+        assert_eq!(resp.provider_job_id.as_deref(), Some("resp_00000000000000000000000000000000"));
+        assert_eq!(resp.metadata["azure_openai_input_tokens"], 2840);
+        assert!(resp.usage.provider_cost_usd.is_none(), "an empty price table prices nothing");
+        // 2840 * $0.20/1M + 366 * $1.20/1M, the openai gpt-5.6-luna list price.
+        assert!((cost.unwrap() - 0.0010072).abs() < 1e-9, "{cost:?}");
+    }
+
+    #[test]
+    fn cost_is_unknown_without_a_known_base_model() {
+        let raw: Value = serde_json::from_str(PARSE_FIXTURE).unwrap();
+        let call = Completion::new(raw, json!({}));
+        assert!(call_cost(None, &call).is_none());
+        assert!(call_cost(Some("my-finetune"), &call).is_none());
+        assert!(call_cost(Some("gpt-4.1-mini"), &call).is_some());
+    }
+
+    #[test]
+    fn base_model_comes_from_provider_options_first() {
+        let req = pdf_request().provider_options(json!({"base_model": " OpenAI/GPT-5.6-Luna "}));
+        assert_eq!(base_model(&req).as_deref(), Some("gpt-5.6-luna"));
+        let req = pdf_request().provider_options(json!({"base_model": "  "}));
+        // A blank option counts as unset and falls back to the environment.
+        assert_eq!(base_model(&req), env_base_model().and_then(|m| clean_base_model(&m)));
+        assert_eq!(clean_base_model("gpt-4.1"), Some("gpt-4.1".into()));
+        assert_eq!(clean_base_model(""), None);
+    }
+
+    #[test]
+    fn per_page_estimate_follows_the_base_model() {
+        let round = |x: f64| (x * 1e6).round() / 1e6;
+        // Same estimate as openai/gpt-5.6-luna in pricing.json.
+        assert_eq!(round(estimate_for_base(Some("gpt-5.6-luna")).unwrap()), 0.00114);
+        assert_eq!(
+            round(estimate_for_base(Some("openai/gpt-6-luna")).unwrap()),
+            round(crate::pricing::price_per_page("openai/gpt-6-luna", Mode::Parse).unwrap())
+        );
+        assert!(estimate_for_base(Some("unknown-model")).is_none());
+        assert!(estimate_for_base(None).is_none());
+        assert!(per_page_estimate("openai/gpt-5.6-luna").is_none(), "only azure_openai models");
+    }
+
+    #[test]
+    fn unpriced_deployment_has_no_list_price_without_the_env_var() {
+        if std::env::var(ENV_MODEL).is_ok() {
+            return; // the result depends on the environment then
+        }
+        assert!(crate::pricing::price_per_page("azure_openai/Prod-Luna", Mode::Parse).is_none());
+        assert!(crate::pricing::estimate_cost("azure_openai/Prod-Luna", Mode::Extract, 3).is_none());
+    }
+
+    #[test]
+    fn endpoint_forms_are_normalised() {
+        for raw in [
+            "https://my-res.openai.azure.com",
+            "https://my-res.openai.azure.com/",
+            "https://my-res.openai.azure.com/openai/v1",
+            "https://my-res.openai.azure.com/openai/v1/",
+            "https://my-res.openai.azure.com/openai",
+            "  https://my-res.openai.azure.com//  ",
+        ] {
+            assert_eq!(normalize_endpoint(raw), "https://my-res.openai.azure.com", "{raw}");
+        }
+        assert_eq!(
+            normalize_endpoint("https://my-res.cognitiveservices.azure.com/openai/v1/"),
+            "https://my-res.cognitiveservices.azure.com"
+        );
+        let req = pdf_request().base_url("https://my-res.openai.azure.com/openai/v1/");
+        let t = target(&req, "k", None).unwrap();
+        assert_eq!(t.url, "https://my-res.openai.azure.com/openai/v1/responses");
+        assert!(matches!(t.auth, Auth::Header("api-key", "k")));
+        assert_eq!(t.private_options, &["base_model"]);
+    }
+
+    #[test]
+    fn missing_endpoint_is_an_authentication_error() {
+        if std::env::var(ENV_ENDPOINT).is_ok_and(|v| !v.trim().is_empty()) {
+            return;
+        }
+        let e = resolve_endpoint(&pdf_request()).unwrap_err();
+        assert_eq!(e.kind, ErrorKind::Authentication);
+        assert!(e.message.contains("AZURE_OPENAI_ENDPOINT"), "{e}");
+    }
+
+    #[test]
+    fn body_sends_the_deployment_name_unchanged() {
+        let req = pdf_request();
+        let doc = json!({"type": "input_file", "filename": "report.pdf", "file_data": "data:application/pdf;base64,x"});
+        let body = openai::build_body_for(
+            NAME,
+            &req,
+            "Prod-Luna",
+            Some("gpt-5.6-luna"),
+            doc,
+            "prompt",
+            openai::PARSE_SCHEMA_NAME,
+            vlm::pages_schema(),
+        )
+        .unwrap();
+        assert_eq!(body["model"], "Prod-Luna");
+        assert_eq!(body["input"][0]["content"][0]["type"], "input_file");
+        assert_eq!(body["text"]["format"]["name"], "puffinparse_pages");
+        assert_eq!(body["text"]["format"]["strict"], true);
+        assert_eq!(body["store"], false);
+        assert_eq!(body["reasoning"]["effort"], "low");
+        assert!(body.get("temperature").is_none());
+
+        // gpt-4.x base: temperature 0, no reasoning.
+        let body =
+            openai::build_body_for(NAME, &req, "dep", Some("gpt-4.1"), json!({}), "p", "s", json!({"type": "object"}))
+                .unwrap();
+        assert_eq!(body["temperature"], 0);
+        assert!(body.get("reasoning").is_none());
+
+        // Unknown base: neither field, since each model family rejects the other's.
+        let body =
+            openai::build_body_for(NAME, &req, "dep", None, json!({}), "p", "s", json!({"type": "object"})).unwrap();
+        assert!(body.get("temperature").is_none() && body.get("reasoning").is_none(), "{body}");
+
+        let bad = pdf_request().provider_options(json!([1]));
+        let e = openai::build_body_for(NAME, &bad, "dep", None, json!({}), "p", "s", json!({})).unwrap_err();
+        assert_eq!(e.kind, ErrorKind::Input);
+        assert!(e.message.starts_with("azure_openai:"), "{e}");
+    }
+
+    #[test]
+    fn placeholder_and_invalid_names_are_rejected_before_any_call() {
+        let e = check_deployment(crate::model::DEPLOYMENT_PLACEHOLDER).unwrap_err();
+        assert_eq!(e.kind, ErrorKind::Input);
+        assert!(e.message.contains("azure_openai/<deployment-name>"), "{e}");
+        assert!(check_deployment("Prod-Luna").is_ok());
+    }
+
+    #[test]
+    fn errors_use_the_openai_envelope() {
+        let body = r#"{"error":{"code":"DeploymentNotFound","message":"The API deployment for this resource does not exist."}}"#;
+        let e = Error::from_http(NAME, 404, body);
+        assert_eq!(e.kind, ErrorKind::BadRequest);
+        assert!(e.message.contains("deployment for this resource does not exist"), "{e}");
+        assert_eq!(Error::from_http(NAME, 401, body).kind, ErrorKind::Authentication);
+        assert_eq!(Error::from_http(NAME, 429, body).kind, ErrorKind::RateLimit);
+    }
+
+    // ---- loopback transport ------------------------------------------------------------------------
+
+    #[tokio::test]
+    async fn posts_to_the_v1_responses_path_with_the_api_key_header() {
+        let (base, captured) = crate::testutil::serve(vec![(200, PARSE_FIXTURE.to_string())]).await;
+        let req = pdf_request()
+            .base_url(format!("{base}/openai/v1/"))
+            .api_key("secret-test-key")
+            .provider_options(json!({"base_model": "gpt-5.6-luna", "max_output_tokens": 4096}));
+        let resp = AzureOpenAi.parse(&req, "Prod-Luna").await.unwrap();
+        assert_eq!(resp.pages.len(), 2);
+        assert!((resp.usage.provider_cost_usd.unwrap() - 0.0010072).abs() < 1e-9);
+
+        let seen = captured.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].route(), "POST /openai/v1/responses");
+        assert_eq!(seen[0].header("api-key").as_deref(), Some("secret-test-key"));
+        assert!(seen[0].header("authorization").is_none(), "no bearer token: {}", seen[0].headers);
+        let sent: Value = serde_json::from_str(&seen[0].body).unwrap();
+        assert_eq!(sent["model"], "Prod-Luna", "the deployment name, case kept");
+        assert_eq!(sent["max_output_tokens"], 4096, "other provider_options pass through");
+        assert!(sent.get("base_model").is_none(), "base_model is PuffinParse's own option");
+        assert_eq!(sent["reasoning"]["effort"], "low");
+        assert_eq!(sent["input"][0]["content"][0]["type"], "input_file");
+        assert!(sent["input"][0]["content"][0]["file_data"]
+            .as_str()
+            .unwrap()
+            .starts_with("data:application/pdf;base64,"));
+    }
+
+    #[tokio::test]
+    async fn extract_goes_through_the_same_call() {
+        let answer = json!({
+            "id": "resp_00000000000000000000000000000001",
+            "status": "completed",
+            "output": [{"type": "message", "content": [{"type": "output_text", "text": "{\"title\":\"Quarterly Report\"}"}]}],
+            "usage": {"input_tokens": 1000, "output_tokens": 20},
+        });
+        let (base, captured) = crate::testutil::serve(vec![(200, answer.to_string())]).await;
+        let schema = json!({"type": "object", "properties": {"title": {"type": ["string", "null"]}}});
+        let req = ExtractRequest::new(pdf_request().base_url(base).api_key("k"), schema);
+        let resp = AzureOpenAi.extract(&req, "extractor").await.unwrap();
+        assert_eq!(resp.data["title"], "Quarterly Report");
+        assert_eq!(resp.provider_job_id.as_deref(), Some("resp_00000000000000000000000000000001"));
+        let sent: Value = serde_json::from_str(&captured.lock().unwrap()[0].body).unwrap();
+        assert_eq!(sent["model"], "extractor");
+        assert_eq!(sent["text"]["format"]["name"], "puffinparse_extraction");
+        assert_eq!(sent["text"]["format"]["schema"]["additionalProperties"], false, "strict schema");
+    }
+
+    #[tokio::test]
+    async fn provider_errors_keep_their_message() {
+        let err = r#"{"error":{"code":"DeploymentNotFound","message":"The API deployment for this resource does not exist."}}"#;
+        let (base, _) = crate::testutil::serve(vec![(404, err.into())]).await;
+        let req = pdf_request().base_url(base).api_key("k").max_retries(0);
+        let e = AzureOpenAi.parse(&req, "missing").await.unwrap_err();
+        assert_eq!(e.kind, ErrorKind::BadRequest);
+        assert!(e.message.contains("does not exist"), "{e}");
+    }
+
+    #[tokio::test]
+    async fn placeholder_model_fails_without_a_request() {
+        let req = pdf_request().base_url("http://127.0.0.1:9").api_key("k");
+        let e = AzureOpenAi.parse(&req, crate::model::DEPLOYMENT_PLACEHOLDER).await.unwrap_err();
+        assert_eq!(e.kind, ErrorKind::Input);
+    }
+
+    // ---- live (opt-in) -------------------------------------------------------------------------------
+
+    const SAMPLE: &str =
+        concat!(env!("CARGO_MANIFEST_DIR"), "/../../benchmark/datasets/synthetic-v1/docs/multipage_001.pdf");
+
+    /// `AZURE_OPENAI_DEPLOYMENT` names the deployment to call; set `AZURE_OPENAI_MODEL` too to
+    /// check the cost.
+    #[tokio::test]
+    #[ignore = "needs AZURE_OPENAI_API_KEY, AZURE_OPENAI_ENDPOINT and network"]
+    async fn azure_openai_parse_live() {
+        for var in [ENV_KEY, ENV_ENDPOINT, "AZURE_OPENAI_DEPLOYMENT"] {
+            if std::env::var(var).map(|v| v.trim().is_empty()).unwrap_or(true) {
+                eprintln!("skipping azure_openai live test: {var} not set");
+                return;
+            }
+        }
+        let deployment = std::env::var("AZURE_OPENAI_DEPLOYMENT").unwrap();
+        let resp = crate::parse(
+            DocumentRequest::from_path(SAMPLE).model(format!("azure_openai/{}", deployment.trim())).timeout_secs(240.0),
+        )
+        .await
+        .expect("parse succeeds");
+        assert_eq!(resp.usage.pages, 2);
+        assert!(!resp.markdown.trim().is_empty());
+        if std::env::var(ENV_MODEL).is_ok() {
+            assert!(resp.cost_usd.unwrap_or(0.0) > 0.0);
+        }
+    }
+}

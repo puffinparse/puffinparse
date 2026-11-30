@@ -34,8 +34,8 @@ const DEFAULT_MAX_OUTPUT_TOKENS: u64 = 32_000;
 /// output) low unless the caller asks for more via `provider_options.reasoning`.
 const DEFAULT_REASONING_EFFORT: &str = "low";
 /// Name given to the structured-output schema in `text.format.name`.
-const PARSE_SCHEMA_NAME: &str = "puffinparse_pages";
-const EXTRACT_SCHEMA_NAME: &str = "puffinparse_extraction";
+pub(crate) const PARSE_SCHEMA_NAME: &str = "puffinparse_pages";
+pub(crate) const EXTRACT_SCHEMA_NAME: &str = "puffinparse_extraction";
 
 /// List price in USD per **1M** tokens, `(model, input, output)`.
 /// Source: <https://developers.openai.com/api/docs/pricing> (standard tier, short context; gpt-6-luna
@@ -99,36 +99,105 @@ async fn respond(
 ) -> Result<Completion> {
     let api_key = provider::resolve_api_key(request, ENV_KEY, NAME)?;
     let base = provider::resolve_base_url(request, ENV_BASE, DEFAULT_BASE);
+    let target = Target {
+        name: NAME,
+        url: format!("{base}/v1/responses"),
+        auth: Auth::Bearer(&api_key),
+        sampling_model: Some(model),
+        private_options: &[],
+    };
+    respond_at(&target, request, model, prompt, schema_name, schema).await
+}
+
+// ---- the Responses API call, shared with `azure_openai` ------------------------------------------
+
+/// How a Responses API endpoint takes its key.
+pub(crate) enum Auth<'a> {
+    /// `Authorization: Bearer <key>` (api.openai.com and compatible gateways).
+    Bearer(&'a str),
+    /// A named header carrying the key, e.g. Azure OpenAI's `api-key`.
+    Header(&'static str, &'a str),
+}
+
+/// Where and how to send one Responses API call.
+pub(crate) struct Target<'a> {
+    /// Provider name used in errors.
+    pub name: &'static str,
+    /// Full `POST` URL of the `responses` endpoint.
+    pub url: String,
+    pub auth: Auth<'a>,
+    /// The OpenAI model that decides `temperature` vs `reasoning` (see [`build_body_for`]);
+    /// `None` sends neither and leaves sampling at the server's default.
+    pub sampling_model: Option<&'a str>,
+    /// Extra `provider_options` keys PuffinParse consumes and must not forward.
+    pub private_options: &'static [&'static str],
+}
+
+/// POST the document + prompt to `target` and decode the structured JSON answer. `model` goes into
+/// the body's `model` field unchanged.
+pub(crate) async fn respond_at(
+    target: &Target<'_>,
+    request: &DocumentRequest,
+    model: &str,
+    prompt: &str,
+    schema_name: &str,
+    schema: Value,
+) -> Result<Completion> {
+    let name = target.name;
     let deadline = Deadline::new(request.timeout_secs);
     let retry = Retry::new(request.max_retries);
     let client = http::client();
 
-    let document = document_part(request, &deadline, retry).await?;
-    let body = build_body(request, model, document, prompt, schema_name, schema)?;
+    let document = document_part_for(name, request, &deadline, retry).await?;
+    let mut body = build_body_for(name, request, model, target.sampling_model, document, prompt, schema_name, schema)?;
+    if let Some(map) = body.as_object_mut() {
+        for key in target.private_options {
+            map.remove(*key);
+        }
+    }
 
-    let raw: Value = http::with_retry(NAME, retry, &deadline, || {
-        let rb = client
-            .post(format!("{base}/v1/responses"))
-            .bearer_auth(&api_key)
-            .timeout(deadline.request_timeout())
-            .json(&body);
-        async move { http::read_json(NAME, rb.send().await?).await }
+    let raw: Value = http::with_retry(name, retry, &deadline, || {
+        let rb = client.post(&target.url);
+        let rb = match target.auth {
+            Auth::Bearer(key) => rb.bearer_auth(key),
+            Auth::Header(header, key) => rb.header(header, key),
+        };
+        let rb = rb.timeout(deadline.request_timeout()).json(&body);
+        async move { http::read_json(name, rb.send().await?).await }
     })
     .await?;
 
     let id = raw.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
-    let text = output_text(&raw).map_err(|e| if id.is_empty() { e } else { e.with_job_id(id.clone()) })?;
+    let text = output_text_for(name, &raw).map_err(|e| if id.is_empty() { e } else { e.with_job_id(id.clone()) })?;
     let data: Value = serde_json::from_str(&text).map_err(|e| {
         Error::provider(format!("model did not return valid JSON ({e}); output starts: {}", http::snippet(&text)))
-            .with_provider(NAME)
+            .with_provider(name)
     })?;
     Ok(Completion::new(raw, data))
 }
 
 /// The request body for `POST /v1/responses`.
+#[cfg(test)]
 fn build_body(
     request: &DocumentRequest,
     model: &str,
+    document: Value,
+    prompt: &str,
+    schema_name: &str,
+    schema: Value,
+) -> Result<Value> {
+    build_body_for(NAME, request, model, Some(model), document, prompt, schema_name, schema)
+}
+
+/// The Responses API request body. `model` is sent as is; `sampling_model` (the OpenAI model
+/// behind it, when known) picks `temperature: 0` for gpt-4.x or a low reasoning effort for
+/// reasoning models. With `None` neither is sent, because each family rejects the other's field.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn build_body_for(
+    name: &str,
+    request: &DocumentRequest,
+    model: &str,
+    sampling_model: Option<&str>,
     document: Value,
     prompt: &str,
     schema_name: &str,
@@ -150,15 +219,15 @@ fn build_body(
         // Do not let the provider retain the document by default; override with provider_options.
         "store": false,
     });
-    if supports_temperature(model) {
-        body["temperature"] = json!(0);
-    } else {
+    match sampling_model {
+        Some(m) if supports_temperature(m) => body["temperature"] = json!(0),
         // Reasoning models (gpt-5.x / gpt-6) reject `temperature`; steer them with effort instead.
-        body["reasoning"] = json!({"effort": DEFAULT_REASONING_EFFORT});
+        Some(_) => body["reasoning"] = json!({"effort": DEFAULT_REASONING_EFFORT}),
+        None => {}
     }
     if let Some(opts) = passthrough_options(request) {
         if !opts.is_object() {
-            return Err(Error::input("openai: provider_options must be a JSON object").with_provider(NAME));
+            return Err(Error::input(format!("{name}: provider_options must be a JSON object")).with_provider(name));
         }
         crate::util::deep_merge(&mut body, &opts);
     }
@@ -166,18 +235,24 @@ fn build_body(
 }
 
 /// Concatenate the assistant's `output_text` parts, or explain why there are none.
+#[cfg(test)]
 fn output_text(resp: &Value) -> Result<String> {
+    output_text_for(NAME, resp)
+}
+
+/// [`output_text`] with errors attributed to provider `name`.
+pub(crate) fn output_text_for(name: &str, resp: &Value) -> Result<String> {
     match resp.get("status").and_then(Value::as_str) {
         Some("incomplete") => {
             let reason = resp.pointer("/incomplete_details/reason").and_then(Value::as_str).unwrap_or("unknown reason");
             return Err(Error::provider(format!(
                 "response incomplete ({reason}); raise provider_options.max_output_tokens or split the document"
             ))
-            .with_provider(NAME));
+            .with_provider(name));
         }
         Some("failed") => {
             let msg = resp.pointer("/error/message").and_then(Value::as_str).unwrap_or("response failed");
-            return Err(Error::provider(msg.to_string()).with_provider(NAME));
+            return Err(Error::provider(msg.to_string()).with_provider(name));
         }
         _ => {}
     }
@@ -190,7 +265,7 @@ fn output_text(resp: &Value) -> Result<String> {
                     Some("output_text") => out.push_str(part.get("text").and_then(Value::as_str).unwrap_or_default()),
                     Some("refusal") => {
                         let msg = part.get("refusal").and_then(Value::as_str).unwrap_or("model refused the request");
-                        return Err(Error::provider(format!("model refused: {msg}")).with_provider(NAME));
+                        return Err(Error::provider(format!("model refused: {msg}")).with_provider(name));
                     }
                     _ => {}
                 }
@@ -204,14 +279,25 @@ fn output_text(resp: &Value) -> Result<String> {
         }
     }
     if out.trim().is_empty() {
-        return Err(Error::provider("response contained no output text").with_provider(NAME));
+        return Err(Error::provider("response contained no output text").with_provider(name));
     }
     Ok(out)
 }
 
 /// The document content block: `input_file` for PDFs, `input_image` for images.
+#[cfg(test)]
 async fn document_part(request: &DocumentRequest, deadline: &Deadline, retry: Retry) -> Result<Value> {
-    let (data, mime) = vlm::load_document(request, deadline, retry, NAME).await?;
+    document_part_for(NAME, request, deadline, retry).await
+}
+
+/// [`document_part`] with errors attributed to provider `name`.
+pub(crate) async fn document_part_for(
+    name: &'static str,
+    request: &DocumentRequest,
+    deadline: &Deadline,
+    retry: Retry,
+) -> Result<Value> {
+    let (data, mime) = vlm::load_document(request, deadline, retry, name).await?;
     let url = data_url(&mime, &data);
     if mime == "application/pdf" {
         Ok(json!({"type": "input_file", "filename": request.input.filename(), "file_data": url}))
@@ -219,10 +305,10 @@ async fn document_part(request: &DocumentRequest, deadline: &Deadline, retry: Re
         Ok(json!({"type": "input_image", "image_url": url, "detail": "high"}))
     } else {
         Err(Error::input(format!(
-            "openai: unsupported document type '{mime}' — the Responses API takes PDFs (input_file) \
+            "{name}: unsupported document type '{mime}' — the Responses API takes PDFs (input_file) \
              and images (input_image); convert other formats to PDF first"
         ))
-        .with_provider(NAME))
+        .with_provider(name))
     }
 }
 
@@ -272,7 +358,7 @@ fn passthrough_options(request: &DocumentRequest) -> Option<Value> {
 }
 
 /// gpt-5.x / gpt-6 are reasoning models and reject `temperature`; gpt-4.x still accepts it.
-fn supports_temperature(model: &str) -> bool {
+pub(crate) fn supports_temperature(model: &str) -> bool {
     model.starts_with("gpt-4") || model.starts_with("chatgpt-4")
 }
 
@@ -282,14 +368,12 @@ pub(crate) fn sanitize_strict_schema(schema: &mut Value) {
 }
 
 /// Dollar cost of one call from the embedded per-token price table (see [`PRICES`]).
-#[cfg(test)]
-fn provider_cost(model: &str, input_tokens: u64, output_tokens: u64) -> Option<f64> {
+pub(crate) fn provider_cost(model: &str, input_tokens: u64, output_tokens: u64) -> Option<f64> {
     vlm::token_cost(PRICES, model, input_tokens, output_tokens)
 }
 
 /// Per-page price estimate used to seed `pricing.json` (~1,500 input + ~700 output tokens/page).
-#[cfg(test)]
-fn per_page_estimate(model: &str) -> Option<f64> {
+pub(crate) fn per_page_estimate(model: &str) -> Option<f64> {
     provider_cost(model, 1_500, 700)
 }
 

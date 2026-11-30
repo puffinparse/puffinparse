@@ -222,6 +222,11 @@
       "permanent": true
     },
     {
+      "source": "/providers/azure-openai/",
+      "destination": "/docs/providers/azure-openai/",
+      "permanent": true
+    },
+    {
       "source": "/providers/anthropic/",
       "destination": "/docs/providers/anthropic/",
       "permanent": true
@@ -616,6 +621,21 @@
         }
       ],
       "dest": "/docs/providers/openai/index.md",
+      "headers": {
+        "Content-Type": "text/markdown; charset=utf-8",
+        "Vary": "Accept"
+      }
+    },
+    {
+      "src": "^/docs/providers/azure-openai/?$",
+      "has": [
+        {
+          "type": "header",
+          "key": "accept",
+          "value": "(.*)text/markdown(.*)"
+        }
+      ],
+      "dest": "/docs/providers/azure-openai/index.md",
       "headers": {
         "Content-Type": "text/markdown; charset=utf-8",
         "Vary": "Accept"

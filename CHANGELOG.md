@@ -11,6 +11,14 @@ Python package `puffinparse` share a single version. Entries before the rename s
 
 ### Added
 
+- An `azure_openai` provider (alias `aoai`) for Azure OpenAI deployments, through the v1
+  Responses API (`POST {AZURE_OPENAI_ENDPOINT}/openai/v1/responses`, `api-key` header). The model
+  part is your deployment name with its case kept, `azure_openai/<deployment-name>`; any name of
+  1–64 characters from `A-Z a-z 0-9 . _ -` is accepted. Request and response handling is the
+  OpenAI provider's, shared rather than copied. Set `AZURE_OPENAI_MODEL` (or
+  `provider_options.base_model`) to the OpenAI model a deployment runs to price it at OpenAI's
+  per-token list price; without it the cost is unknown and `eval run` asks for a spending cap.
+  Docs-only: not yet run against a live resource. See ADR-29.
 - Find the best model for your own documents: `puffinparse eval` (`scan`, `recommend`, `run`,
   `analyze`, `review`, `view`, `anonymize`) and ten matching MCP tools with a `find_best_model`
   prompt that walks a coding agent through it. `recommend` shortlists models from the newest

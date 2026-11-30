@@ -25,6 +25,7 @@ Verification differs by provider, and the **Status** column says which applies:
 | AWS Textract | [`textract.md`](textract.md) | `providers/textract.rs` | `AWS_ACCESS_KEY_ID` + `AWS_SECRET_ACCESS_KEY` (+ `AWS_SESSION_TOKEN`, `AWS_REGION`) | `detect-text` *(ocr default)*, `layout`, `queries` *(extract default)*, `forms` | docs-only |
 | Google Gemini | [`gemini.md`](gemini.md) | `providers/gemini.rs` | `GEMINI_API_KEY` | `2.5-flash` *(default)*, `2.5-pro`, `2.5-flash-lite`, `3.5-flash`, `3.5-flash-lite`, `3.8-flash`, `3.8-flash-low`, `3-flash-preview` | docs-only |
 | OpenAI | [`openai.md`](openai.md) | `providers/openai.rs` | `OPENAI_API_KEY` | `gpt-5.6-luna` *(default)*, `gpt-5.6-terra`, `gpt-5.6-sol`, `gpt-6-astra`, `gpt-6-luna` | docs-only |
+| Azure OpenAI | [`azure-openai.md`](azure-openai.md) | `providers/azure_openai.rs` | `AZURE_OPENAI_API_KEY` + `AZURE_OPENAI_ENDPOINT` (+ optional `AZURE_OPENAI_MODEL` for pricing) | your deployment name: `azure_openai/<deployment-name>` | docs-only |
 | Anthropic | [`anthropic.md`](anthropic.md) | `providers/anthropic.rs` | `ANTHROPIC_API_KEY` | `claude-sonnet-5` *(default)*, `claude-haiku-4-5`, `claude-opus-5`, `claude-opus-5-5`, `claude-haiku-5-5` | docs-only |
 | Mathpix | [`mathpix.md`](mathpix.md) | `providers/mathpix.rs` | `MATHPIX_APP_ID` + `MATHPIX_APP_KEY` | `pdf` *(default)*, `text` | docs-only |
 | Datalab (Marker) | [`datalab.md`](datalab.md) | `providers/datalab.rs` | `DATALAB_API_KEY` | `fast`, `balanced` *(default)*, `accurate` | docs-only |
