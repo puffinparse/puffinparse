@@ -1,8 +1,8 @@
 # OpenAI (Responses API)
 
-> **Status: docs-only.** Implemented from OpenAI's published API documentation and tested
-> against fixture payloads built from it. It has not yet been run against the live API, so
-> expect wire-format differences. Help verify it: [issue #10](https://github.com/ajinkyashejul/puffinparse/issues/10).
+> **Status: live-verified.** The `#[ignore]`d live tests pass against the real OpenAI API
+> (2026-12-01, `gpt-6-luna`), and `tests/fixtures/openai_responses_parse_live.json` is a redacted live response with its
+> own test. The other fixtures are built from the documented response schema.
 
 ## 1. Summary
 
@@ -14,7 +14,7 @@
 | Docs | <https://developers.openai.com/api/docs> (the old `platform.openai.com/docs/*` links 301 here) |
 | Endpoint | `POST /v1/responses` — one synchronous call per document, no job id, no polling |
 | Modes | `parse`, `ocr` (derived from `parse`), `extract` |
-| Checked against | 2026-09-11 **against the published docs only** — no OpenAI key was available, so the fixtures are built from the documented response shape and the live tests are `#[ignore]` |
+P26-12-01, live: parse and extract on `gpt-6-luna` and the other current models; models and prices checked against OpenAI's published docs the same day |
 | Implementation | `crates/puffinparse-core/src/providers/openai.rs` |
 
 This is not a document-parsing product: it is a general vision LLM asked, with a strict JSON schema,
@@ -26,24 +26,33 @@ confidences**. Every page comes back as a single `text` block whose `content` is
 
 | Model | Provider parameters PuffinParse sets | Estimated price (`pricing.json`) |
 |---|---|---|
-| `openai/gpt-5.6-luna` *(default)* | `model=gpt-5.6-luna`, `reasoning.effort=low` | ~$0.00114 / page |
-| `openai/gpt-5.6-terra` | `model=gpt-5.6-terra`, `reasoning.effort=low` | ~$0.0114 / page |
-| `openai/gpt-5.6-sol` | `model=gpt-5.6-sol`, `reasoning.effort=low` | ~$0.0200 / page |
+| `openai/gpt-6-luna` *(default)* | `model=gpt-6-luna`, `reasoning.effort=low` | ~$0.0005 / page |
+| `openai/gpt-6.1-terra` | `model=gpt-6.1-terra`, `reasoning.effort=low` | ~$0.0050 / page |
+| `openai/gpt-6.2-sol` | `model=gpt-6.2-sol`, `reasoning.effort=low` | ~$0.0100 / page |
+| `openai/gpt-6.2-astra` | `model=gpt-6.2-astra`, `reasoning.effort=low` | ~$0.0400 / page |
 | `openai/gpt-6-astra` | `model=gpt-6-astra`, `reasoning.effort=low` | ~$0.0500 / page |
-| `openai/gpt-6-luna` | `model=gpt-6-luna`, `reasoning.effort=low` | ~$0.0005 / page |
+| `openai/gpt-5.6-luna` | `model=gpt-5.6-luna`, `reasoning.effort=low` | ~$0.00114 / page |
+| `openai/gpt-5.6-terra` | `model=gpt-5.6-terra`, `reasoning.effort=low` | ~$0.0114 / page |
+| `openai/gpt-5.6-sol` | `model=gpt-5.6-sol`, `reasoning.effort=low` | ~$0.0285 / page |
 
 **Pricing is per token, not per page**, so `pricing.json` holds an *estimate*: **1,500 input +
 700 output tokens per page** (OpenAI bills a PDF page as extracted text *plus* a page image;
 1.5k input tokens is the low end of the published 1,500–3,000 range, so a dense page costs more).
-Rates per 1M tokens (<https://developers.openai.com/api/docs/pricing>, 2026-09-11):
-luna $0.20/$1.20, terra $2/$12, sol $4/$20, astra $10/$50. `gpt-6-luna` (added 2026-10-08 from
-<https://developers.openai.com/api/docs/models/gpt-6-luna>: text and image input, Responses API,
-structured outputs, reasoning effort `none`…`max`) is $0.10/$0.50 short context ($0.20/$0.75 long
-context, which `PRICES` does not model).
+Rates per 1M tokens input/output (<https://developers.openai.com/api/docs/pricing>, checked
+2026-12-01): `gpt-6.2-astra` $8/$40 (most capable GPT), `gpt-6.2-sol` $2/$10 (everyday flagship),
+`gpt-6.1-terra` $1/$5 (fast, efficient), `gpt-6-astra` $10/$50, `gpt-6-luna` $0.10/$0.50 short
+context ($0.20/$0.75 long context, which `PRICES` does not model), `gpt-5.6-sol` $5/$30,
+`gpt-5.6-terra` $2/$12, `gpt-5.6-luna` $0.20/$1.20. `PRICES` also knows `gpt-6.1-sol` and
+`gpt-6-sol` ($2/$10) for use through `provider_options.model`. All the GPT-6 models take text,
+image and PDF input through the Responses API with structured outputs and reasoning effort
+`none`…`max`; PuffinParse sends `low`.
+
+The default is `gpt-6-luna` (it was `gpt-5.6-luna` before 2026-12-01): OpenAI lists it as the
+replacement for `gpt-5.6-luna`, at half the price.
 
 The authoritative number for a call is `response.usage.provider_cost_usd`, which PuffinParse computes
 from the **actual** `usage.input_tokens`/`usage.output_tokens` and the per-token table embedded in
-`openai.rs` (`PRICES`, dated `2026-09-11`). It always wins over the per-page estimate, so
+`openai.rs` (`PRICES`, dated `2026-12-01`). It always wins over the per-page estimate, so
 `cost_usd` is exact even when the estimate is not. `metadata.openai_input_tokens` /
 `openai_output_tokens` carry the raw counts.
 
@@ -57,7 +66,7 @@ One call. `POST {base}/v1/responses`, `Authorization: Bearer …`, JSON body:
 
 ```jsonc
 {
-  "model": "gpt-5.6-luna",
+  "model": "gpt-6-luna",
   "input": [{
     "role": "user",
     "content": [
@@ -203,29 +212,29 @@ request. Big documents on a reasoning model are slow: budget minutes, not second
   also means `previous_response_id` chaining is unavailable unless you opt back in.
 * **`detail: "high"` is set on image inputs** for legibility of small print; `{"detail": "low"}`
   through `provider_options` on the input block is not possible (the block is built by PuffinParse) —
-  use the `openai/gpt-5.6-luna` model and a downsampled image instead if you need to save tokens.
+  use the `openai/gpt-6-luna` model and a downsampled image instead if you need to save tokens.
 
 ## 7. Useful `provider_options` passthrough
 
 ```python
 # 1. Longer documents: raise the output ceiling (the default 32k covers ~20 dense pages).
-puffinparse.parse("contract.pdf", model="openai/gpt-5.6-luna",
+puffinparse.parse("contract.pdf", model="openai/gpt-6-luna",
               provider_options={"max_output_tokens": 64000})
 
 # 2. Harder documents: more reasoning (billed as output tokens).
-puffinparse.parse("handwritten.pdf", model="openai/gpt-5.6-terra",
+puffinparse.parse("handwritten.pdf", model="openai/gpt-6.1-terra",
               provider_options={"reasoning": {"effort": "medium"}})
 
 # 3. A model that is not in the registry (pricing falls back to the embedded token table).
-puffinparse.parse("scan.png", model="openai/gpt-5.6-luna",
-              provider_options={"model": "gpt-4.1-mini", "temperature": 0})
+puffinparse.parse("scan.png", model="openai/gpt-6-luna",
+              provider_options={"model": "gpt-6.1-sol"})
 
 # 4. Extraction with a schema that uses keywords strict mode rejects.
 puffinparse.extract("invoice.pdf", schema=schema_with_patterns,
-                model="openai/gpt-5.6-luna", provider_options={"strict": False})
+                model="openai/gpt-6-luna", provider_options={"strict": False})
 
 # 5. Keep the response in OpenAI's response store, and tag it.
-puffinparse.parse("report.pdf", model="openai/gpt-5.6-sol",
+puffinparse.parse("report.pdf", model="openai/gpt-6.2-sol",
               provider_options={"store": True, "metadata": {"run": "bench-2026-09"}})
 ```
 

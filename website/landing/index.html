@@ -213,7 +213,7 @@ print(doc.usage.pages, doc.cost_usd)</code></pre>
     </div>
     <div class="lp-code">
       <pre><code class="language-python">doc = puffinparse.parse("invoice.pdf",
-                    model="gemini/2.5-flash",
+                    model="gemini/4-hydrogen",
                     output_format=<mark class="lp-diff">"reducto"</mark>)
 # -> Reducto's own parse JSON, from Gemini
 doc.raw["result"]["chunks"][0]["blocks"][0]["bbox"]["left"]</code></pre>

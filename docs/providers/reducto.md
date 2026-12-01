@@ -12,7 +12,7 @@
 | API key | `REDUCTO_API_KEY` (or `api_key` on the request) — sent as `Authorization: Bearer <key>` |
 | Docs | <https://docs.reducto.ai> (append `.md` to any docs path for raw markdown; index at `llms.txt`) |
 | API version | Unversioned — no version header. Server string observed in the published OpenAPI: `v1.12.12-114-g9808b824f237` |
-| Verified | 2026-09-11, live against the production host |
+| Verified | 2026-09-11, live against the production host; models and prices re-checked against the docs 2026-12-01 |
 | Implementation | `crates/puffinparse-core/src/providers/reducto.rs` |
 
 Reducto's Parse product returns Markdown chunks plus typed, bbox-carrying blocks. PuffinParse uses the
@@ -23,13 +23,31 @@ not the legacy `document_url` schema.
 
 | Model | Provider parameters PuffinParse sets | List price (`pricing.json`) |
 |---|---|---|
-| `reducto/standard` *(default)* | none beyond the shared body — the account's default model (legacy Parse for most accounts) | $0.015 / page |
+| `reducto/standard` *(default)* | `settings.model = "legacy"` | $0.015 / page |
 | `reducto/r-1` | `settings.model = "r-1"` | $0.010 / page |
-| `reducto/agentic` | `enhance.agentic = [{"scope":"text"},{"scope":"table"}]` | $0.030 / page |
-| `reducto/extract` *(default for `extract`)* | `POST /extract` with `instructions.schema` | $0.035 / page (extract $0.020 + the parse it runs) |
-| `reducto/deep_extract` | `settings.deep_extract = true` | $0.055 / page (deep extract $0.040 + parse) |
+| `reducto/r-1-mini` | `settings.model = "r-1-mini"` | $0.001 / page (OCR data, `embed_pdf_metadata` and citations each add $1 / 1k pages) |
+| `reducto/agentic` | `settings.model = "legacy"`, `enhance.agentic = [{"scope":"text"},{"scope":"table"}]` | $0.030 / page |
+| `reducto/extract` *(default for `extract`)* | `POST /extract` with `instructions.schema`, `parsing.settings.model = "legacy"` | $0.035 / page (extract $0.020 + the legacy parse it runs) |
+| `reducto/deep_extract` | `settings.deep_extract = true`, `parsing.settings.model = "legacy"` | $0.055 / page (deep extract $0.040 + legacy parse) |
 
-The first three models serve `parse` and `ocr`; the last two serve `extract` only (§5).
+The first four models serve `parse` and `ocr`; the last two serve `extract` only (§5).
+
+**Parse defaults to r-1 from 2026-12-07** (<https://docs.reducto.ai/parse/r-1>). Before that date a
+request without `settings.model` ran the legacy model; after it, the same request runs r-1, and the
+agentic scopes do nothing on r-1. So that `reducto/standard`, `reducto/agentic` and the two extract
+models keep the behaviour and price documented here, PuffinParse now sends `settings.model =
+"legacy"` on the parse models and `parsing.settings.model = "legacy"` on the extract models
+(PuffinParse 0.1.6 and earlier sent nothing and will follow Reducto's default). Override either with
+`provider_options`, e.g. `{"parsing": {"settings": {"model": "r-1"}}}` for an extract that parses
+with r-1. The legacy pin has not yet been exercised against the live API (the 2026-09-11
+verification predates it).
+
+**r-1 ignores or rejects some legacy options**
+(<https://docs.reducto.ai/configs/parse/r-1-configuration-compatibility>). On `reducto/r-1` and
+`reducto/r-1-mini`, these are **ignored**: `settings.ocr_system`, `settings.extraction_mode`,
+`enhance.summarize_figures`, and `formatting.include` values `highlight`, `signatures`,
+`hyperlinks` and `ignore_watermarks`. These are **rejected** with a validation error:
+`formatting.table_output_format = "jsonbbox"` and `track_offsets`.
 Prices are public pay-as-you-go list prices (source: <https://docs.reducto.ai/reference/credit-usage>),
 used only to fill `ParseResponse.cost_usd = per_page_usd × usage.pages`. Reducto bills "complex" pages a
 surcharge credit on top of the base page credit, so the estimate is a floor for `standard`/`agentic`.
@@ -55,7 +73,8 @@ All requests carry `Authorization: Bearer $REDUCTO_API_KEY`. There is no version
    }
    ```
 
-   * `reducto/r-1` adds `"settings": {"model": "r-1"}`.
+   * `settings.model` pins the model: `"legacy"` for `reducto/standard` and `reducto/agentic`,
+     `"r-1"` / `"r-1-mini"` for those models (the body above omits it for brevity).
    * `reducto/agentic` adds `"enhance": {"agentic": [{"scope":"text"},{"scope":"table"}]}`.
    * `pages="1-3,7"` becomes `settings.page_range = [{"start":1,"end":3},{"start":7}]` (1-based,
      matching Reducto's own indexing).
@@ -190,7 +209,8 @@ Body built by `build_extract_body()`:
                     "system_prompt": "…only when `instructions` is set…" },
   "settings": { "citations": { "enabled": true },
                 "deep_extract": true,
-                "page_range": [{ "start": 1, "end": 3 }] }
+                "page_range": [{ "start": 1, "end": 3 }] },
+  "parsing": { "settings": { "model": "legacy" } }
 }
 ```
 
@@ -202,6 +222,8 @@ Body built by `build_extract_body()`:
   values and no boxes.
 * `reducto/deep_extract` adds `settings.deep_extract` (agentic refinement loop; `usage.extract_mode`
   comes back as `"super_agent"`).
+* `parsing.settings.model = "legacy"` pins the parse that Extract runs, so the documented price
+  (extract plus $15 / 1k legacy parse pages) holds after Parse moves to r-1 on 2026-12-07.
 * `pages` → `settings.page_range`, and `provider_options` are deep-merged exactly as on the parse path
   (`settings`, `parsing`, `queue_priority`, …; the PuffinParse-only `async` key is consumed).
 
@@ -380,6 +402,8 @@ puffinparse.ocr("locked.pdf", model="reducto/standard",
   index: <https://docs.reducto.ai/llms.txt>
 * Parse API reference: <https://docs.reducto.ai/parse/overview>
 * Legacy parse schema: <https://docs.reducto.ai/api-reference/legacy/parse>
+* r-1 and its configuration compatibility: <https://docs.reducto.ai/parse/r-1> ·
+  <https://docs.reducto.ai/configs/parse/r-1-configuration-compatibility>
 * Credit usage / pricing: <https://docs.reducto.ai/reference/credit-usage> · <https://reducto.ai/pricing>
 * Error codes: <https://docs.reducto.ai/reference/error-codes>
 * Studio (per-job inspector): <https://studio.reducto.ai>

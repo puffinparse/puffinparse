@@ -12,7 +12,7 @@
 | API key | `LLAMA_API_KEY` (or `api_key` on the request) — sent as `Authorization: Bearer llx-…` |
 | Docs | <https://developers.llamaindex.ai/llamaparse> (the old `docs.cloud.llamaindex.ai` host 308-redirects here) |
 | API version | Path-versioned: PuffinParse uses `/api/v1/parsing/*`. Quality is selected by `tier` + a dated `version` (PuffinParse sends `version=latest`) |
-| Verified | 2026-09-11, live against the North America host |
+| Verified | 2026-09-11, live against the North America host; prices re-checked against the docs 2026-12-01 |
 | Implementation | `crates/puffinparse-core/src/providers/llamaparse.rs` |
 
 A key is bound to one region; using the wrong host returns `401 "Invalid API Key. Please check your
@@ -25,19 +25,25 @@ region …"`. The OpenAPI spec is at `/api/openapi.json` (not `/openapi.json`); 
 | `llamaparse/fast` | `tier=fast`, `version=latest` | $0.00125 / page (1 credit) |
 | `llamaparse/cost_effective` *(default)* | `tier=cost_effective`, `version=latest` | $0.00375 / page (3 credits) |
 | `llamaparse/agentic` | `tier=agentic`, `version=latest` | $0.0125 / page (10 credits) |
-| `llamaparse/agentic_plus` | `tier=agentic_plus`, `version=latest` | $0.05625 / page (45 credits) |
+| `llamaparse/agentic_plus` | `tier=agentic_plus`, `version=latest` | $0.03125 / page (25 credits) |
 
 `cost_effective`, `agentic` and `agentic_plus` also serve `extract` (§5); `fast` does not — it is a
-parse-only tier. Extract prices are per page, on top of the parse the extraction runs:
+parse-only tier — and `turbo` is an extract-only tier. Extract prices are per page and include the
+parse the extraction runs:
 
 | Model | Extract parameters | List price (`pricing.json`, `extract`) |
 |---|---|---|
 | `llamaparse/cost_effective` *(default for `extract`)* | `configuration.tier=cost_effective` | $0.01 / page (5 extract + 3 parse credits) |
 | `llamaparse/agentic` | `configuration.tier=agentic` | $0.03125 / page (15 + 10 credits) |
-| `llamaparse/agentic_plus` | `configuration.tier=agentic_plus` | $0.11875 / page (50 + 45 credits) |
+| `llamaparse/agentic_plus` | `configuration.tier=agentic_plus` | $0.075 / page (50 extract + 10 credits for its Agentic parse) |
+| `llamaparse/turbo` | `configuration.tier=turbo` | $0.04375 / page (35 credits, no parse charge) |
 
-1 000 credits = $1.25 ⇒ 1 credit = $0.00125. Prices come from
-<https://developers.llamaindex.ai/llamaparse/general/pricing/> and drive `ParseResponse.cost_usd`;
+1 000 credits = $1.25 ⇒ 1 credit = $0.00125. That is the Pro plan rate; pay-as-you-go is $1.50 per
+1 000 credits, so PAYG accounts pay 20% more than the table. Prices were checked 2026-12-01 against
+<https://developers.llamaindex.ai/llamaparse/general/pricing/> and
+<https://developers.llamaindex.ai/llamaparse/parse/guides/tiers/> (`agentic_plus` parse dropped from
+45 to 25 credits per page, and an `agentic_plus` extraction now parses with the Agentic tier) and
+drive `ParseResponse.cost_usd`;
 add-ons PuffinParse does not model include `extract_layout` (+3 credits/page) and enriched forms
 (+10 credits per form page). The live per-tier version list is `GET /api/v2/parse/versions`.
 
@@ -341,6 +347,10 @@ image on `cost_effective` finished in ~4.3 s in testing.
   `metadata.llamaparse_cache_hit` surfaces a hit when it happens.
 * **The docs moved** from `docs.cloud.llamaindex.ai` to `developers.llamaindex.ai` (308), and most old
   deep links 404. The OpenAPI spec is at `/api/openapi.json`.
+* **The v1 parse API is deprecated** (no sunset date announced, checked 2026-12-01). PuffinParse still
+  uses `/api/v1/parsing/*` for parse; LlamaExtract (§5) already uses the v2 configuration.
+* **`confidence` replaces `parsing_confidence` / `extraction_confidence`** in extract field metadata.
+  PuffinParse reads `confidence` first and falls back to `extraction_confidence` for older responses.
 * **`result_type` is not an API parameter** — it is SDK-only and silently ignored by the server. The
   result flavour is chosen by which `/result/...` endpoint you call.
 * **`error_code` / `error_message` are omitted (not null)** on `GET /job/{id}` for successful jobs, but

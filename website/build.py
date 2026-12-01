@@ -686,7 +686,7 @@ def provider_cards(site: Site, providers: list[dict[str, Any]], by_slug: dict[st
 # -------------------------------------------------------------------------------------- landing
 
 # The four model strings the "switch in one line" tab strip offers. Only the string changes.
-SWITCH_MODELS = ("reducto/r-1", "extend/parse_performance", "mistral/ocr-latest", "gemini/2.5-flash")
+SWITCH_MODELS = ("reducto/r-1", "extend/parse_performance", "mistral/ocr-latest", "gemini/4-hydrogen")
 
 # What the hero animation "types out" once the scan bar has swept the document.
 SCAN_OUTPUT = (

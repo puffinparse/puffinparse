@@ -932,7 +932,7 @@ mod tests {
             assert!(crate::pricing::price_per_page(&q, Mode::Parse).is_some(), "{q} has a parse price");
             assert_eq!(ModelRef::parse(&q).unwrap().qualified(), q);
         }
-        assert_eq!(crate::model::provider_info(NAME).unwrap().models.len(), 11);
+        assert_eq!(crate::model::provider_info(NAME).unwrap().models.len(), 19);
     }
 
     #[test]

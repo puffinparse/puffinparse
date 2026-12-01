@@ -23,7 +23,8 @@ pub const EVIDENCE_JSON: &str = include_str!("evidence.json");
 pub const DATA_HANDLING_JSON: &str = include_str!("data_handling.json");
 
 /// Providers whose live tests pass against the real API (`docs/providers/README.md`).
-pub const LIVE_VERIFIED: &[&str] = &["reducto", "extend", "llamaparse"];
+pub const LIVE_VERIFIED: &[&str] =
+    &["reducto", "extend", "llamaparse", "azure_openai", "openai", "gemini", "anthropic"];
 /// Self-hosted engines verified against a local install.
 pub const LOCALLY_VERIFIED: &[&str] = &["tesseract", "docling"];
 
