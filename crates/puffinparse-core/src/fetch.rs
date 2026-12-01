@@ -50,6 +50,7 @@ pub const ENV_MAX_DOWNLOAD_MB: &str = "PUFFINPARSE_MAX_DOWNLOAD_MB";
 /// letting it fetch an arbitrary URL is the same server-side request as fetching it here.
 const FETCHES_IN_PROCESS: &[&str] = &[
     "anthropic",
+    "azure_openai",
     "docling",
     "gemini",
     "google_documentai",
