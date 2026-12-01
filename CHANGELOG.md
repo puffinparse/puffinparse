@@ -105,6 +105,8 @@ Python package `puffinparse` share a single version. Entries before the rename s
 
 ### Changed
 
+- OpenAI, Anthropic and Gemini are now **live-verified**: their `#[ignore]`d live tests pass against
+  the real APIs, and each has a redacted live response as a fixture.
 - Provider models and list prices refreshed against each provider's published docs on 2026-12-01.
   Per-provider details follow.
 - **OpenAI:** the default model is now `openai/gpt-6-luna` (was `gpt-5.6-luna`; OpenAI's

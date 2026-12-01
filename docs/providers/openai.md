@@ -1,8 +1,8 @@
 # OpenAI (Responses API)
 
-> **Status: docs-only.** Implemented from OpenAI's published API documentation and tested
-> against fixture payloads built from it. It has not yet been run against the live API, so
-> expect wire-format differences. Help verify it: [issue #10](https://github.com/ajinkyashejul/puffinparse/issues/10).
+> **Status: live-verified.** The `#[ignore]`d live tests pass against the real OpenAI API
+> (2026-12-01, `gpt-6-luna`), and `tests/fixtures/openai_responses_parse_live.json` is a redacted live response with its
+> own test. The other fixtures are built from the documented response schema.
 
 ## 1. Summary
 
@@ -14,7 +14,7 @@
 | Docs | <https://developers.openai.com/api/docs> (the old `platform.openai.com/docs/*` links 301 here) |
 | Endpoint | `POST /v1/responses` — one synchronous call per document, no job id, no polling |
 | Modes | `parse`, `ocr` (derived from `parse`), `extract` |
-| Checked against | 2026-12-01 (models and prices; first written 2026-09-11) **against the published docs only** — no OpenAI key was available, so the fixtures are built from the documented response shape and the live tests are `#[ignore]` |
+P26-12-01, live: parse and extract on `gpt-6-luna` and the other current models; models and prices checked against OpenAI's published docs the same day |
 | Implementation | `crates/puffinparse-core/src/providers/openai.rs` |
 
 This is not a document-parsing product: it is a general vision LLM asked, with a strict JSON schema,

@@ -1,0 +1,144 @@
+{
+ "access_programs": null,
+ "background": false,
+ "billing": {
+  "payer": "developer"
+ },
+ "completed_at": 1796145693,
+ "created_at": 1796145680,
+ "error": null,
+ "frequency_penalty": 0.0,
+ "id": "resp_00000000000000000000000000000000000000000000000000",
+ "image": {
+  "context_compression": "disabled"
+ },
+ "incomplete_details": null,
+ "input_transformations": [],
+ "instructions": null,
+ "max_output_tokens": 32000,
+ "max_tool_calls": null,
+ "metadata": {},
+ "model": "gpt-6-luna",
+ "moderation": null,
+ "object": "response",
+ "output": [
+  {
+   "content": [],
+   "encrypted_content": null,
+   "id": "rs_00000000000000000000000000000000000000000000000000",
+   "summary": [],
+   "type": "reasoning"
+  },
+  {
+   "content": [
+    {
+     "annotations": [],
+     "logprobs": [],
+     "text": "{\"pages\":[{\"markdown\":\"# A Short History of the Harbor\\n\\nShe kept detailed notes in a leather bound journal that traveled everywhere with her. Readers often skip the appendix, which is where the most interesting tables live. The orchestra rehearsed the final movement until the balance felt right.\\n\\n## Scope of the Study\\n\\nStudents designed a weather station using parts they found in the workshop. He learned to bake bread from his grandmother, who never once used a recipe. A quiet enthusiasm spread through the office once the results were announced. The committee met on Tuesday to review the proposed budget for the coming year. Sales of electric bicycles grew steadily in every region except the far north.\",\"page_number\":1},{\"markdown\":\"# Site Measurement Log\\n\\nThe table below summarizes the figures collected during the reporting period.\\n\\n| Site | Samples | Mean Depth | Variance |\\n|---|---:|---:|---:|\\n| Hazel Bend | 205 | 3.12 | 2.493 |\\n| Ash Grove | 195 | 8.26 | 1.458 |\\n| Birch Hollow | 218 | 7.51 | 2.972 |\\n| Elm Point | 185 | 2.43 | 3.075 |\\n| Cedar Flat | 205 | 1.02 | 3.014 |\\n| Gull Rock | 50 | 9.99 | 0.492 |\\n| Dunes East | 69 | 6.00 | 1.665 |\",\"page_number\":2}]}",
+     "type": "output_text"
+    }
+   ],
+   "id": "msg_00000000000000000000000000000000000000000000000000",
+   "phase": "final_answer",
+   "role": "assistant",
+   "status": "completed",
+   "type": "message"
+  }
+ ],
+ "parallel_tool_calls": true,
+ "presence_penalty": 0.0,
+ "previous_response_id": null,
+ "prompt_cache_key": null,
+ "prompt_cache_retention": "24h",
+ "reasoning": {
+  "context": "all_turns",
+  "effort": "low",
+  "mode": "standard",
+  "summary": null
+ },
+ "safety_identifier": null,
+ "service_tier": "default",
+ "status": "completed",
+ "store": false,
+ "temperature": 1.0,
+ "text": {
+  "format": {
+   "description": null,
+   "name": "puffinparse_pages",
+   "schema": {
+    "additionalProperties": false,
+    "properties": {
+     "pages": {
+      "description": "Every page of the document, in order.",
+      "items": {
+       "additionalProperties": false,
+       "properties": {
+        "markdown": {
+         "description": "The full content of the page.",
+         "type": "string"
+        },
+        "page_number": {
+         "description": "1-based page number in the document.",
+         "type": "integer"
+        }
+       },
+       "required": [
+        "markdown",
+        "page_number"
+       ],
+       "type": "object"
+      },
+      "type": "array"
+     }
+    },
+    "required": [
+     "pages"
+    ],
+    "type": "object"
+   },
+   "strict": true,
+   "type": "json_schema"
+  },
+  "verbosity": "medium"
+ },
+ "tool_choice": "auto",
+ "tool_usage": {
+  "image_gen": {
+   "input_tokens": 0,
+   "input_tokens_details": {
+    "image_tokens": 0,
+    "text_tokens": 0
+   },
+   "output_tokens": 0,
+   "output_tokens_details": {
+    "image_tokens": 0,
+    "text_tokens": 0
+   },
+   "total_tokens": 0
+  },
+  "web_search": {
+   "num_requests": 0
+  }
+ },
+ "tools": [],
+ "top_logprobs": 0,
+ "top_p": 0.98,
+ "truncation": "disabled",
+ "usage": {
+  "input_tokens": 6275,
+  "input_tokens_details": {
+   "cache_write_tokens": 6272,
+   "cache_write_tokens_details": {
+    "ttl_12h_tokens": 0,
+    "ttl_30m_tokens": 6272
+   },
+   "cached_tokens": 0
+  },
+  "output_tokens": 412,
+  "output_tokens_details": {
+   "reasoning_tokens": 76
+  },
+  "total_tokens": 6687
+ },
+ "user": null
+}

@@ -896,6 +896,18 @@ mod tests {
         serde_json::from_str(&raw).expect("fixture parses")
     }
 
+    /// A redacted live response (gemini-4-hydrogen, two-page synthetic PDF), thinking tokens included.
+    #[test]
+    fn normalizes_a_live_response() {
+        let wire = fixture("gemini_parse_live.json");
+        let resp = normalize_parse(&wire, OutputFormat::Markdown, "4-hydrogen", "gemini-4-hydrogen", Some(2)).unwrap();
+        assert_eq!(resp.usage.pages, 2);
+        assert!(resp.pages[0].markdown.contains("A Short History of the Harbor"), "{}", resp.pages[0].markdown);
+        // Thinking is billed as output: 1623 * $1.50/1M + (406 + 1686) * $7.50/1M.
+        let cost = resp.usage.provider_cost_usd.unwrap();
+        assert!((cost - (1623.0 * 1.50 + (406.0 + 1686.0) * 7.50) / 1e6).abs() < 1e-12, "{cost}");
+    }
+
     #[test]
     fn normalizes_parse_fixture() {
         let wire = fixture("gemini_parse_multipage.json");

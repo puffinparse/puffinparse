@@ -1,8 +1,8 @@
 # Google Gemini
 
-> **Status: docs-only.** Implemented from Google's published API documentation and tested
-> against fixture payloads built from it. It has not yet been run against the live API, so
-> expect wire-format differences. Help verify it: [issue #10](https://github.com/ajinkyashejul/puffinparse/issues/10).
+> **Status: live-verified.** The `#[ignore]`d live tests pass against the real Gemini API
+> (2026-12-01, `gemini-4-hydrogen`), and `tests/fixtures/gemini_parse_live.json` is a redacted live response with its
+> own test. The other fixtures are built from the documented response schema.
 
 ## 1. Summary
 
@@ -14,7 +14,7 @@
 | Docs | <https://aistudio.google.com/docs> |
 | API version | Path-versioned; PuffinParse uses `/v1beta` (the Files API and the newest models live there). `/v1` serves the same `generateContent` method. |
 | Modes | `parse`, `ocr` (derived from `parse`), `extract` |
-| Checked against | 2026-12-01 (models and prices; wire format 2026-09-11) against the documentation; **the live call was not exercised** — see §6, "Unverified against a live key" |
+P26-12-01, live: parse and extract on `gemini-4-hydrogen` and the other current models; models and prices checked against Google's published docs the same day |
 | Implementation | `crates/puffinparse-core/src/providers/gemini.rs` |
 
 Gemini is not a document-AI product but a general vision LLM: PuffinParse sends the file plus a
@@ -274,15 +274,10 @@ request, including the Files API upload and the URL download.
 
 ## 6. Gotchas
 
-* **Unverified against a live key.** Everything here follows the published wire format, and both the
-  normalisation path (fixture tests) and the transport (`mod transport` — a loopback HTTP server that
-  asserts the exact URL, headers, base64 `inline_data`, schema, 429 retry and 400 mapping) are
-  covered by tests, but the `GEMINI_API_KEY` present in the development environment is rejected by
-  Google with `400 API_KEY_INVALID` on every endpoint, so no call has ever reached the real service.
-  The fixtures under `tests/fixtures/gemini_*.json` were therefore **constructed from the documented
-  response schema**, not captured. Run
-  `cargo test -p puffinparse-core gemini_live -- --ignored --nocapture` with a working key, then replace
-  the fixtures with real payloads and fill in measured latency and cost here.
+* **Verified against the live API** on 2026-12-01 (`gemini-4-hydrogen`, `4-hydrogen-low`, `3.8-flash`,
+  `3.6-flash`, `3.5-flash-lite`, `4-neon`): `cargo test -p puffinparse-core gemini_live -- --ignored`
+  passes, and `tests/fixtures/gemini_parse_live.json` is a redacted live response. The older
+  `gemini_*.json` fixtures are built from the documented response schema.
 * **No geometry, ever.** `Block.bbox`, `Page.width`/`height` and `Block.confidence` are always
   `None`. `ocr` mode returns words without boxes. This is a property of the model, not of PuffinParse.
 * **The page split comes from the model, not from the file.** Structured output makes it reliable in
