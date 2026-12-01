@@ -45,6 +45,25 @@ pub struct ProviderInfo {
 /// does not touch the hosted providers' registry entries.
 pub const SELF_HOSTED: &[&str] = &["tesseract", "docling", "paddleocr", "vllm"];
 
+/// Providers whose model part is a name the caller chose (an Azure OpenAI deployment) rather
+/// than an id from the registry. Any valid name is accepted with its case kept (see
+/// [`valid_deployment_name`]); the registry holds one [`DEPLOYMENT_PLACEHOLDER`] entry so the
+/// provider still shows up in listings.
+pub const DEPLOYMENT_PROVIDERS: &[&str] = &["azure_openai"];
+
+/// The registry model that stands for "your deployment name" (listing and docs only).
+pub const DEPLOYMENT_PLACEHOLDER: &str = "<deployment>";
+
+/// Longest deployment name accepted.
+pub const MAX_DEPLOYMENT_NAME_LEN: usize = 64;
+
+/// A deployment name: 1 to 64 characters from `A-Z a-z 0-9 . _ -`.
+pub fn valid_deployment_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= MAX_DEPLOYMENT_NAME_LEN
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
 impl ProviderInfo {
     /// `true` for local / self-hosted engines (see [`SELF_HOSTED`]).
     pub fn self_hosted(&self) -> bool {
@@ -500,6 +519,24 @@ pub const PROVIDERS: &[ProviderInfo] = &[
                 modes: Mode::ALL,
             },
         ],
+    },
+    ProviderInfo {
+        name: "azure_openai",
+        display_name: "Azure OpenAI",
+        // Also reads AZURE_OPENAI_ENDPOINT (required) and AZURE_OPENAI_MODEL (optional, for pricing).
+        env_var: "AZURE_OPENAI_API_KEY",
+        // Display only: endpoints are per resource; the provider errors without one.
+        base_url: "https://<resource>.openai.azure.com",
+        docs: "https://learn.microsoft.com/azure/ai-foundry/openai/how-to/responses",
+        // The model part is the caller's own deployment name (see DEPLOYMENT_PROVIDERS); this
+        // placeholder entry exists for listings and docs only.
+        models: &[ModelInfo {
+            provider: "azure_openai",
+            model: "<deployment>",
+            description: "Your Azure OpenAI deployment (Responses API); write azure_openai/<deployment-name>",
+            default: true,
+            modes: Mode::ALL,
+        }],
     },
     ProviderInfo {
         name: "anthropic",
@@ -974,13 +1011,16 @@ impl ModelRef {
         if s.is_empty() {
             return Err(Error::unsupported_model("model must not be empty"));
         }
-        let (prov, model) = match s.split_once('/') {
-            Some((p, m)) => (p.trim().to_ascii_lowercase(), Some(m.trim().to_ascii_lowercase())),
+        // `raw_model` keeps the caller's case for deployment names (see DEPLOYMENT_PROVIDERS).
+        let (prov, raw_model) = match s.split_once('/') {
+            Some((p, m)) => (p.trim().to_ascii_lowercase(), Some(m.trim())),
             None => (s.to_ascii_lowercase(), None),
         };
+        let model = raw_model.map(str::to_ascii_lowercase);
         let prov = match prov.as_str() {
             "llama" | "llama_parse" | "llama-parse" | "llamacloud" | "llama_cloud" => "llamaparse".to_string(),
             "gpt" | "oai" => "openai".to_string(),
+            "aoai" | "azure-openai" | "azureopenai" => "azure_openai".to_string(),
             "claude" => "anthropic".to_string(),
             "googledocumentai" | "google-documentai" | "docai" | "documentai" => "google_documentai".to_string(),
             "landing" | "landing_ai" | "landing-ai" | "ade" => "landingai".to_string(),
@@ -997,6 +1037,18 @@ impl ModelRef {
             ))
         })?;
         let model = match model {
+            Some(m) if DEPLOYMENT_PROVIDERS.contains(&info.name) && !info.models.iter().any(|mi| mi.model == m) => {
+                // A deployment name: any valid name, case preserved. Every deployment serves every
+                // mode the provider does, so there is no per-model mode check.
+                let name = raw_model.unwrap_or_default();
+                if !valid_deployment_name(name) {
+                    return Err(Error::unsupported_model(format!(
+                        "invalid deployment name '{name}' for provider '{prov}': use {prov}/<deployment-name>, \
+                         1-{MAX_DEPLOYMENT_NAME_LEN} characters from A-Z a-z 0-9 . _ -"
+                    )));
+                }
+                name.to_string()
+            }
             Some(m) => {
                 let Some(mi) = info.models.iter().find(|mi| mi.model == m) else {
                     return Err(Error::unsupported_model(format!(
@@ -1101,7 +1153,8 @@ mod tests {
             model_info("opendocrouter", "google/gemini-3-flash").unwrap().qualified(),
             "opendocrouter/google/gemini-3-flash"
         );
-        assert_eq!(m.len(), 98);
+        assert_eq!(m.len(), 99);
+        assert!(m.contains(&"azure_openai/<deployment>".to_string()));
         assert!(!m.contains(&"mistral/ocr-4-0".to_string()), "retired 2026-09-30");
     }
 
@@ -1115,6 +1168,42 @@ mod tests {
             assert!(ModelRef::parse_for(m, Mode::Extract).is_ok(), "{m}");
         }
         assert_eq!(ModelRef::parse_for("llamaparse", Mode::Extract).unwrap().qualified(), "llamaparse/cost_effective");
+    }
+
+    #[test]
+    fn deployment_names_keep_their_case() {
+        let r = ModelRef::parse("azure_openai/My-GPT5.6_luna").unwrap();
+        assert_eq!((r.provider.as_str(), r.model.as_str()), ("azure_openai", "My-GPT5.6_luna"));
+        assert_eq!(r.qualified(), "azure_openai/My-GPT5.6_luna");
+        // The provider part is still case-insensitive, and aliases work.
+        assert_eq!(ModelRef::parse("Azure_OpenAI/Prod").unwrap().qualified(), "azure_openai/Prod");
+        assert_eq!(ModelRef::parse("aoai/Prod").unwrap().qualified(), "azure_openai/Prod");
+        assert_eq!(ModelRef::parse(" aoai / prod ").unwrap().qualified(), "azure_openai/prod");
+        // Every mode is served by every deployment.
+        for mode in Mode::ALL {
+            assert_eq!(ModelRef::parse_for("aoai/Prod", *mode).unwrap().model, "Prod");
+        }
+        // A bare provider resolves to the placeholder (listings filter by it); the provider then
+        // asks for a real deployment name.
+        assert_eq!(ModelRef::parse("azure_openai").unwrap().qualified(), "azure_openai/<deployment>");
+        // Other providers still lowercase and still reject unknown models.
+        assert_eq!(ModelRef::parse("OpenAI/GPT-5.6-Luna").unwrap().qualified(), "openai/gpt-5.6-luna");
+        assert!(ModelRef::parse("openai/My-Deployment").is_err());
+    }
+
+    #[test]
+    fn deployment_names_are_validated() {
+        for ok in ["a", "gpt-5.6-luna", "Prod_01", &"x".repeat(MAX_DEPLOYMENT_NAME_LEN)] {
+            assert!(valid_deployment_name(ok), "{ok}");
+            assert!(ModelRef::parse(&format!("azure_openai/{ok}")).is_ok(), "{ok}");
+        }
+        for bad in
+            ["", "has space", "slash/inside", "ümlaut", "q?x=1", "#frag", &"x".repeat(MAX_DEPLOYMENT_NAME_LEN + 1)]
+        {
+            assert!(!valid_deployment_name(bad), "{bad:?}");
+            let e = ModelRef::parse(&format!("azure_openai/{bad}")).unwrap_err();
+            assert!(e.to_string().contains("deployment name"), "{e}");
+        }
     }
 
     #[test]
