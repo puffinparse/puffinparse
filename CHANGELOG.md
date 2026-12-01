@@ -19,20 +19,20 @@ Python package `puffinparse` share a single version. Entries before the rename s
   checked before it is kept: if a replaced value or term, or any email, phone number, SSN or other
   value of the kinds that the edit never saw (clipped text, a value inside an image), is still
   readable in its text layer, in OCR of its rendered pages or in its metadata, a text-layer copy is
-  redone by OCR and a copy that still fails is deleted, its document reported as skipped (fail
-  closed; `verified` per document). Copies are named `doc-0001.pdf`, ..., so no file name or report
-  names the originals. Each copy gets an answer key, `<copy>.answers.json`, of distinctive fakes,
-  and `eval analyze` / `analyze_run` report `known_answers` (matched on word boundaries): how many
-  of the inserted values each model reproduced, overall and per kind. Fakes are injective, never a
-  real name word of the run and never equal to the value (non-ASCII values become ASCII fakes), SSN
-  fakes stay out of the ITIN ranges. New: typed terms (`--terms-file`, person / household / firm /
-  address; single name words such as "Wu" match where capitalised), an `account` kind (numbers right
-  after "Account", "Acct" or "A/C"), possessives ("Doe's"), hyphenated names ("Smith-Doe") and names
-  hyphenated across a line matched with their name, and `--update` to redo a run with the same fakes
-  and file names. `--mode redact` keeps the image-only black-box copies. Replace mode needs
-  `mutool`, poppler and Tesseract. Known limits: OCR can misread, so the check is a safety net and
-  the agent still reviews copies; fakes in standard fonts; MuPDF's reading order puts fakes at the
-  end of a page's text. See ADR-30.
+  redone by OCR, an OCR copy gets one repair pass over its own pages, and a copy that still fails is
+  deleted, its document reported as skipped (fail closed; `verified` per document). Copies are named
+  `doc-0001.pdf`, ..., so no file name or report names the originals. Each copy gets an answer key,
+  `<copy>.answers.json`, of distinctive fakes, and `eval analyze` / `analyze_run` report
+  `known_answers` (matched on word boundaries): how many of the inserted values each model
+  reproduced, overall and per kind. Fakes are injective, never a real name word of the run and never
+  equal to the value (non-ASCII values become ASCII fakes), SSN fakes stay out of the ITIN ranges.
+  New: typed terms (`--terms-file`, person / household / firm / address; single name words such as
+  "Wu" match where capitalised), an `account` kind (numbers right after "Account", "Acct" or "A/C"),
+  possessives ("Doe's"), hyphenated names ("Smith-Doe") and names hyphenated across a line matched
+  with their name, and `--update` to redo a run with the same fakes and file names. `--mode redact`
+  keeps the image-only black-box copies. Replace mode needs `mutool`, poppler and Tesseract. Known
+  limits: OCR can misread, so the check is a safety net and the agent still reviews copies; fakes in
+  standard fonts; MuPDF's reading order puts fakes at the end of a page's text. See ADR-30.
 - MCP tool `document_text`: a document's text read locally (text layer, or Tesseract for scans),
   for checking anonymized copies. `anonymize_dataset` gains `mode`, `terms_file` and `update`, and
   the `find_best_model` prompt now anonymizes by replacement, has the agent check the copies, and
