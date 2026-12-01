@@ -326,6 +326,12 @@ budget is spent.
 
 ## 6. Gotchas
 
+* **JSON 1.1 is still supported.** The AWS SDKs moved Textract to the Smithy RPC v2 CBOR protocol
+  on 2026-11-10; the AWS JSON 1.1 protocol PuffinParse speaks remains supported (checked
+  2026-12-01), so nothing changes on the wire.
+* **The text detection model changes under you.** AWS updated the model behind text detection on
+  2026-11-02, automatically and with no version to pin, so OCR output and benchmark scores from
+  before and after that date are not strictly comparable.
 * **The "API key" is a key pair.** `api_key` on a PuffinParse request can only stand in for
   `AWS_ACCESS_KEY_ID`; `AWS_SECRET_ACCESS_KEY` must be in the environment, otherwise the request is
   refused with an `authentication` error that says so. Set `AWS_SESSION_TOKEN` as well for STS /

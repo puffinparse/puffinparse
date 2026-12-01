@@ -22,21 +22,31 @@ confidence. PuffinParse always uses the **async** run API (`/parse_runs`), never
 
 | Model | Provider parameters PuffinParse sets | List price (`pricing.json`) |
 |---|---|---|
-| `extend/parse_performance` *(default)* | `config.engine = "parse_performance"` | $0.025 / page (2 credits) |
-| `extend/parse_light` | `config.engine = "parse_light"` | $0.00625 / page (0.5 credits) |
-| `extend/parse_auto` | `config.engine = "parse_auto"` | $0.025 / page (per-page: light pages bill 0.5 credits) |
-| `extend/extraction_performance` *(default for `extract`)* | `config.baseProcessor = "extraction_performance"`, `config.parseConfig.engine = "parse_performance"` | $0.0625 / page (3 + 2 credits) |
-| `extend/extraction_light` | `config.baseProcessor = "extraction_light"`, `config.parseConfig.engine = "parse_light"` | $0.015 / page (0.7 + 0.5 credits) |
+| `extend/parse_performance` *(default)* | `config.engine = "parse_performance"` | $0.02 / page (2 credits) |
+| `extend/parse_light` | `config.engine = "parse_light"` | $0.005 / page (0.5 credits) |
+| `extend/parse_auto` | `config.engine = "parse_auto"` | $0.02 / page (upper bound: 0.5–2 credits per page) |
+| `extend/extraction_performance` *(default for `extract`)* | `config.baseProcessor = "extraction_performance"`, `config.parseConfig.engine = "parse_performance"` | $0.05 / page (3 + 2 credits) |
+| `extend/extraction_light` | `config.baseProcessor = "extraction_light"`, `config.parseConfig.engine = "parse_light"` | $0.012 / page (0.7 + 0.5 credits) |
 
 The first three models serve `parse` and `ocr`; the last two serve `extract` only (§5). An extract run
 triggers its own parse run and is billed for both, which is why the extract prices are the sum of the
 two line items; re-extracting a file Extend has already parsed bills only the extraction.
 
-Credits are the billing unit; pay-as-you-go is $0.0125/credit (Scale: $0.01). Prices above are the PAYG
-list rate from <https://docs.extend.ai/general/how-credits-work>, used for `ParseResponse.cost_usd`. `parse_auto` is priced
-at the performance rate, so its estimate is an upper bound. Surcharges PuffinParse does not model: agentic
+Credits are the billing unit; pay-as-you-go is $0.01/credit (it was $0.0125 before; checked
+2026-12-01). Prices above are the PAYG list rate from <https://docs.extend.ai/general/how-credits-work>,
+used for `ParseResponse.cost_usd`. `parse_auto` bills 0.5–2 credits per page and is priced at the
+performance rate, so its estimate is an upper bound. Surcharges PuffinParse does not model: agentic
 text/table correction +1 credit per triggered page, priority parsing ×2, advanced Excel parsing
 3 credits / 1 000 non-empty cells.
+
+**New engine versions.** Extend released Performance 2.5.0, Light 1.5.0 and Auto 1.5.0 on
+2026-11-23; they become the `latest` version around 2026-12-03, with lower dollar pricing
+(Performance $0.01, Light $0.002, Auto $0.002–$0.01 per page). PuffinParse does not send an
+`engineVersion`, so runs move to the new engines when Extend switches `latest`; the prices above
+are the current published credit rates and will overstate the cost of the new engines until the
+table is refreshed. Pin a version through `provider_options`, e.g.
+`{"config": {"engineVersion": "2.0.0"}}` (see §3 for which keys are lifted into `config`), and
+see the per-engine pages under <https://docs.extend.ai/model-versioning/parse/>.
 
 ## 3. Request flow PuffinParse uses
 

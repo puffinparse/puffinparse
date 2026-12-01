@@ -13,7 +13,7 @@
 | API key | `UPSTAGE_API_KEY` (or `api_key` on the request) — sent as `Authorization: Bearer <key>` |
 | Docs | <https://console.upstage.ai/docs/capabilities/document-digitization/document-parsing> · agent-oriented dump: <https://console.upstage.ai/api/docs/for-agents/raw> |
 | Modes | `parse` (native), `ocr` (derived from `parse`) |
-| Checked against | 2026-09-11, **from documentation only** — no key was available, so the `#[ignore]`d live test has not been run |
+| Checked against | 2026-09-11 (models and limits re-checked 2026-12-01), **from documentation only** — no key was available, so the `#[ignore]`d live test has not been run |
 | Implementation | `crates/puffinparse-core/src/providers/upstage.rs` |
 
 Document Parse turns a document into layout **elements** (`paragraph`, `heading1`, `table`, `figure`,
@@ -24,8 +24,13 @@ PuffinParse uses the synchronous endpoint by default and the async batch endpoin
 
 | Model | Provider parameters PuffinParse sets | List price (`pricing.json`) |
 |---|---|---|
-| `upstage/document-parse` *(default)* | `model=document-parse` | $0.01 / page |
+| `upstage/document-parse` *(default)* | `model=document-parse` (alias of `document-parse-260930`) | $0.01 / page |
 | `upstage/document-parse-nightly` | `model=document-parse-nightly` | $0.01 / page (billed as standard) |
+
+`document-parse` is an alias that Upstage moves to the newest snapshot: it points at
+`document-parse-260930` (checked 2026-12-01); the previous snapshot, `document-parse-260630`,
+stopped being served on 2026-11-02. `document-parse-nightly` is no longer listed on Upstage's model
+pages; it stays registered but is **unverified**.
 
 Prices are the public per-page rates from <https://www.upstage.ai/pricing>: Document Parse
 **standard $0.01/page**, **enhanced $0.03/page**. PuffinParse does not set `mode`, so the account default
@@ -131,7 +136,7 @@ Async failures come back as HTTP 200 with `status: "failed"` (plus `failure_mess
 per-batch `"status": "failed"`; PuffinParse raises `provider` errors carrying the `request_id` as `job_id`.
 
 **Limits.** 50 MB per file, 200 megapixels per page, PDF/JPEG/PNG/BMP/TIFF/HEIC/DOCX/PPTX/XLSX/HWP/HWPX.
-Sync: **100 pages** (pages beyond 100 are silently dropped). Async: **1 000 pages**, processed in
+Sync: **100 pages** (pages beyond 100 are silently dropped). Async: **2 000 pages** (it was 1 000), processed in
 10-page batches; results are stored 30 days, each `download_url` expires after ~15 minutes.
 
 **Rate limits (tier 0).** Document Parse sync 1 RPS / 300 pages-per-minute; async 2 RPS / 1 200 PPM.
@@ -183,7 +188,7 @@ puffinparse.parse("scan.pdf", model="upstage/document-parse",
 puffinparse.parse("report.pdf", model="upstage/document-parse",
               provider_options={"mode": "enhanced"})
 
-# 3. Long documents (up to 1 000 pages) through the async batch API.
+# 3. Long documents (up to 2 000 pages) through the async batch API.
 puffinparse.parse("book.pdf", model="upstage/document-parse", timeout=3600,
               provider_options={"async": True})
 

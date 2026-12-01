@@ -27,7 +27,7 @@ Two things make switching real rather than aspirational. **Modes**: every call n
 
 | | |
 |---|---|
-| **Providers (v0.1)** | 21 providers · 80 models · 3 modes. **Live-verified** against the real APIs: [Reducto](https://reducto.ai), [Extend](https://extend.ai), [LlamaParse](https://cloud.llamaindex.ai), Azure OpenAI. **Verified locally**: the self-hosted Tesseract and Docling. **Docs-only** (implemented from the provider's API documentation and tested against fixture payloads, not yet run live): Mistral, Azure, Textract, Gemini, OpenAI, Anthropic, Mathpix, Datalab, Unstructured, Upstage, Landing AI, Google Document AI, OpenDocRouter and the self-hosted PaddleOCR and vLLM presets ([help verify them](https://github.com/ajinkyashejul/puffinparse/issues/10)). [Full table](#model-names) |
+| **Providers (v0.1)** | 21 providers · 99 models · 3 modes. **Live-verified** against the real APIs: [Reducto](https://reducto.ai), [Extend](https://extend.ai), [LlamaParse](https://cloud.llamaindex.ai), OpenAI, Azure OpenAI, Anthropic, Gemini. **Verified locally**: the self-hosted Tesseract and Docling. **Docs-only** (implemented from the provider's API documentation and tested against fixture payloads, not yet run live): Mistral, Azure, Textract, Mathpix, Datalab, Unstructured, Upstage, Landing AI, Google Document AI, OpenDocRouter and the self-hosted PaddleOCR and vLLM presets ([help verify them](https://github.com/ajinkyashejul/puffinparse/issues/10)). [Full table](#model-names) |
 | **Modes** | `parse` (markdown + blocks), `ocr` (plain text + boxes), `extract` (JSON from a schema) |
 | **Core** | Rust (`puffinparse-core`): `reqwest` + `tokio`, no vendor SDKs, `#![forbid(unsafe_code)]` |
 | **SDKs** | Python 3.9+ (sync + async, fully typed) and Node.js / TypeScript ([`js/`](https://github.com/ajinkyashejul/puffinparse/blob/main/js/README.md)), both on the same Rust core |
@@ -235,21 +235,22 @@ page per provider.
 
 | Model | Modes | List price / page (parse · ocr · extract) | Notes |
 |---|---|---|---|
-| `reducto/standard` | parse `*`, ocr `*` | $0.015 · $0.015 · — | Reducto Parse with account-default model (legacy standard) |
+| `reducto/standard` | parse `*`, ocr `*` | $0.015 · $0.015 · — | Reducto Parse, legacy model (settings.model=legacy) |
 | `reducto/r-1` | parse, ocr | $0.01 · $0.01 · — | Reducto Parse with settings.model=r-1 (newest model, cheaper) |
-| `reducto/agentic` | parse, ocr | $0.03 · $0.03 · — | Reducto Parse with agentic text+table enhancement (highest accuracy, 2x cost) |
-| `reducto/extract` | extract `*` | — · — · $0.035 | Reducto Extract: POST /extract with a JSON schema, citations on request |
+| `reducto/r-1-mini` | parse, ocr | $0.001 · $0.001 · — | Reducto Parse with settings.model=r-1-mini (cheapest, $1/1k pages) |
+| `reducto/agentic` | parse, ocr | $0.03 · $0.03 · — | Reducto Parse, legacy model with agentic text+table enhancement (2x cost) |
+| `reducto/extract` | extract `*` | — · — · $0.035 | Reducto Extract: POST /extract with a JSON schema (legacy parse), citations on request |
 | `reducto/deep_extract` | extract | — · — · $0.055 | Reducto Deep Extract (settings.deep_extract = true) for long or complex documents |
 
 **Extend** · `EXTEND_API_KEY` · live-verified — Parse engines that trade accuracy for cost per page, and two extraction processors.
 
 | Model | Modes | List price / page (parse · ocr · extract) | Notes |
 |---|---|---|---|
-| `extend/parse_performance` | parse `*`, ocr `*` | $0.025 · $0.025 · — | Extend engine=parse_performance (highest accuracy) |
-| `extend/parse_light` | parse, ocr | $0.00625 · $0.00625 · — | Extend engine=parse_light (fast, cheap, digital-native docs) |
-| `extend/parse_auto` | parse, ocr | $0.025 · $0.025 · — | Extend engine=parse_auto (picks light or performance per page) |
-| `extend/extraction_performance` | extract `*` | — · — · $0.0625 | Extend Extract, baseProcessor=extraction_performance (runs parse_performance) |
-| `extend/extraction_light` | extract | — · — · $0.015 | Extend Extract, baseProcessor=extraction_light (runs parse_light) |
+| `extend/parse_performance` | parse `*`, ocr `*` | $0.02 · $0.02 · — | Extend engine=parse_performance (highest accuracy) |
+| `extend/parse_light` | parse, ocr | $0.005 · $0.005 · — | Extend engine=parse_light (fast, cheap, digital-native docs) |
+| `extend/parse_auto` | parse, ocr | $0.02 · $0.02 · — | Extend engine=parse_auto (picks light or performance per page) |
+| `extend/extraction_performance` | extract `*` | — · — · $0.05 | Extend Extract, baseProcessor=extraction_performance (runs parse_performance) |
+| `extend/extraction_light` | extract | — · — · $0.012 | Extend Extract, baseProcessor=extraction_light (runs parse_light) |
 
 **LlamaParse (LlamaCloud)** · `LLAMA_API_KEY` · live-verified — Credit-priced tiers from plain text extraction to agentic parsing; extract from `cost_effective` up.
 
@@ -258,15 +259,15 @@ page per provider.
 | `llamaparse/fast` | parse, ocr | $0.00125 · $0.00125 · — | LlamaParse tier=fast (text extraction, no OCR of images) |
 | `llamaparse/cost_effective` | parse `*`, ocr `*`, extract `*` | $0.00375 · $0.00375 · $0.01 | LlamaParse tier=cost_effective |
 | `llamaparse/agentic` | parse, ocr, extract | $0.0125 · $0.0125 · $0.03125 | LlamaParse tier=agentic |
-| `llamaparse/agentic_plus` | parse, ocr, extract | $0.05625 · $0.05625 · $0.11875 | LlamaParse tier=agentic_plus (highest accuracy) |
+| `llamaparse/agentic_plus` | parse, ocr, extract | $0.03125 · $0.03125 · $0.075 | LlamaParse tier=agentic_plus (highest accuracy) |
+| `llamaparse/turbo` | extract | — · — · $0.04375 | LlamaExtract tier=turbo (extract only; no separate parse charge) |
 
 **Mistral Document AI** · `MISTRAL_API_KEY` · docs-only — One OCR model with pinned versions; annotations give it an extract mode.
 
 | Model | Modes | List price / page (parse · ocr · extract) | Notes |
 |---|---|---|---|
-| `mistral/ocr-latest` | parse `*`, ocr `*`, extract `*` | $0.004 · $0.004 · $0.005 | Mistral OCR, latest alias (mistral-ocr-latest; currently OCR 4.1) |
+| `mistral/ocr-latest` | parse `*`, ocr `*`, extract `*` | $0.004 · $0.004 · $0.005 | Mistral OCR, latest alias (mistral-ocr-latest; currently OCR 4.1, as is mistral-ocr-4) |
 | `mistral/ocr-4-1` | parse, ocr, extract | $0.004 · $0.004 · $0.005 | Mistral OCR 4.1 pinned (mistral-ocr-4-1; blocks + block confidence scores) |
-| `mistral/ocr-4-0` | parse, ocr, extract | $0.004 · $0.004 · $0.005 | Mistral OCR 4.0 pinned (mistral-ocr-4-0; paragraph blocks, no block confidence) |
 | `mistral/ocr-2512` | parse, ocr, extract | $0.002 · $0.002 · $0.003 | Mistral OCR 3 pinned (mistral-ocr-2512; cheaper, no paragraph blocks) |
 
 **Azure AI Document Intelligence** · `AZURE_DOCUMENT_INTELLIGENCE_KEY` (+ `AZURE_DOCUMENT_INTELLIGENCE_ENDPOINT`) · docs-only — Prebuilt Document Intelligence models: `read` for OCR, `layout` for structure, fixed schemas for extraction.
@@ -290,28 +291,35 @@ page per provider.
 | `textract/queries` | extract `*` | — · — · $0.015 | Textract AnalyzeDocument QUERIES: one natural-language query per schema field |
 | `textract/forms` | extract | — · — · $0.05 | Textract AnalyzeDocument FORMS: key-value pairs matched to schema fields |
 
-**Google Gemini** · `GEMINI_API_KEY` · docs-only — Vision-LLM transcription. Prices are per-page **estimates** (~1500 in + ~800 out tokens); `cost_usd` uses them until the response reports real usage.
+**Google Gemini** · `GEMINI_API_KEY` · docs-only — Vision-LLM transcription. Prices are per-page **estimates** (~1500 in + ~800 out tokens, thinking not included); `cost_usd` uses them until the response reports real usage.
 
 | Model | Modes | List price / page (parse · ocr · extract) | Notes |
 |---|---|---|---|
-| `gemini/2.5-flash` | parse `*`, ocr `*`, extract `*` | $0.00245 · $0.00245 · $0.0012 | Gemini 2.5 Flash: vision-LLM transcription, the price/quality default |
-| `gemini/2.5-pro` | parse, ocr, extract | $0.009875 · $0.009875 · $0.004875 | Gemini 2.5 Pro: highest accuracy, ~4x the cost of Flash |
-| `gemini/2.5-flash-lite` | parse, ocr, extract | $0.00047 · $0.00047 · $0.00027 | Gemini 2.5 Flash-Lite: cheapest and fastest, clean documents |
-| `gemini/3.5-flash` | parse, ocr, extract | $0.00945 · $0.00945 · $0.00495 | Gemini 3.5 Flash: frontier Flash generation (GA 2026-05-19) |
-| `gemini/3.5-flash-lite` | parse, ocr, extract | $0.00245 · $0.00245 · $0.0012 | Gemini 3.5 Flash-Lite: low-latency 3.x tier (GA 2026-07-21) |
-| `gemini/3.8-flash` | parse, ocr, extract | $0.004125 · $0.004125 · $0.00225 | Gemini 3.8 Flash: newest Flash model (GA 2026-09-02, introductory pricing) |
+| `gemini/4-hydrogen` | parse `*`, ocr `*`, extract `*` | $0.00825 · $0.00825 · $0.0045 | Gemini 4 Hydrogen: vision-LLM transcription, the default (default thinking level high, billed as output) |
+| `gemini/4-hydrogen-low` | parse, ocr, extract | $0.00825 · $0.00825 · $0.0045 | Gemini 4 Hydrogen with thinkingConfig.thinkingLevel=low (cheaper, faster transcription) |
+| `gemini/4-neon` | parse, ocr, extract | $0.0165 · $0.0165 · $0.009 | Gemini 4 Neon: premium tier, the most expensive Gemini |
+| `gemini/3.8-flash` | parse, ocr, extract | $0.004125 · $0.004125 · $0.00225 | Gemini 3.8 Flash (introductory pricing; doubles to $1.50/$7.50 per 1M on 2027-01-01) |
 | `gemini/3.8-flash-low` | parse, ocr, extract | $0.004125 · $0.004125 · $0.00225 | Gemini 3.8 Flash with thinkingConfig.thinkingLevel=low (cheaper, faster transcription) |
+| `gemini/3.6-flash` | parse, ocr, extract | $0.004125 · $0.004125 · $0.00225 | Gemini 3.6 Flash (introductory pricing; doubles to $1.50/$7.50 per 1M on 2027-01-01) |
+| `gemini/3.5-flash-lite` | parse, ocr, extract | $0.00245 · $0.00245 · $0.0012 | Gemini 3.5 Flash-Lite: low-latency 3.x tier (GA 2026-07-21) |
 | `gemini/3-flash-preview` | parse, ocr, extract | $0.00315 · $0.00315 · $0.00165 | Gemini 3 Flash preview (gemini-3-flash-preview; PDF and image input) |
+| `gemini/2.5-flash` | parse, ocr, extract | $0.00245 · $0.00245 · $0.0012 | Gemini 2.5 Flash, deprecated: Google routes it to gemini-3.5-flash-lite since 2026-12-01 |
+| `gemini/2.5-pro` | parse, ocr, extract | $0.004125 · $0.004125 · $0.00225 | Gemini 2.5 Pro, deprecated: Google routes it to gemini-3.8-flash |
+| `gemini/3.5-flash` | parse, ocr, extract | $0.004125 · $0.004125 · $0.00225 | Gemini 3.5 Flash, deprecated 2026-10-08: Google routes it to gemini-3.6-flash |
+| `gemini/2.5-flash-lite` | parse, ocr, extract | $0.00047 · $0.00047 · $0.00027 | Gemini 2.5 Flash-Lite: cheapest; not available to new API users |
 
 **OpenAI** · `OPENAI_API_KEY` · docs-only — Vision transcription through the Responses API. Per-page prices are estimates, as for Gemini.
 
 | Model | Modes | List price / page (parse · ocr · extract) | Notes |
 |---|---|---|---|
-| `openai/gpt-5.6-luna` | parse `*`, ocr `*`, extract `*` | $0.00114 · $0.00114 · $0.00114 | OpenAI Responses API, gpt-5.6-luna (cheapest current vision model) |
+| `openai/gpt-6-luna` | parse `*`, ocr `*`, extract `*` | $0.0005 · $0.0005 · $0.0005 | OpenAI Responses API, gpt-6-luna (cheapest GPT-6, image and PDF input) |
+| `openai/gpt-6.1-terra` | parse, ocr, extract | $0.005 · $0.005 · $0.005 | OpenAI Responses API, gpt-6.1-terra (fast, efficient) |
+| `openai/gpt-6.2-sol` | parse, ocr, extract | $0.01 · $0.01 · $0.01 | OpenAI Responses API, gpt-6.2-sol (everyday flagship) |
+| `openai/gpt-6.2-astra` | parse, ocr, extract | $0.04 · $0.04 · $0.04 | OpenAI Responses API, gpt-6.2-astra (most capable GPT) |
+| `openai/gpt-6-astra` | parse, ocr, extract | $0.05 · $0.05 · $0.05 | OpenAI Responses API, gpt-6-astra (previous GPT-6 flagship, most expensive) |
+| `openai/gpt-5.6-luna` | parse, ocr, extract | $0.00114 · $0.00114 · $0.00114 | OpenAI Responses API, gpt-5.6-luna (GPT-5.6 small tier) |
 | `openai/gpt-5.6-terra` | parse, ocr, extract | $0.0114 · $0.0114 · $0.0114 | OpenAI Responses API, gpt-5.6-terra (balanced capability/price) |
-| `openai/gpt-5.6-sol` | parse, ocr, extract | $0.02 · $0.02 · $0.02 | OpenAI Responses API, gpt-5.6-sol (flagship GPT-5.6) |
-| `openai/gpt-6-astra` | parse, ocr, extract | $0.05 · $0.05 · $0.05 | OpenAI Responses API, gpt-6-astra (most capable, most expensive) |
-| `openai/gpt-6-luna` | parse, ocr, extract | $0.0005 · $0.0005 · $0.0005 | OpenAI Responses API, gpt-6-luna (cheapest GPT-6, image and PDF input) |
+| `openai/gpt-5.6-sol` | parse, ocr, extract | $0.0285 · $0.0285 · $0.0285 | OpenAI Responses API, gpt-5.6-sol (flagship GPT-5.6) |
 
 **Azure OpenAI** · `AZURE_OPENAI_API_KEY` + `AZURE_OPENAI_ENDPOINT` · live-verified — The OpenAI provider's Responses API call against your own Azure OpenAI resource (`/openai/v1/responses`). The model part is **your deployment name**, case kept: `azure_openai/<deployment-name>`. A deployment name does not reveal its model, so set `AZURE_OPENAI_MODEL` (or `provider_options.base_model`) to the OpenAI model it runs to get OpenAI's per-token list price; otherwise the cost is unknown. [Details](https://github.com/ajinkyashejul/puffinparse/blob/main/docs/providers/azure-openai.md).
 
@@ -323,11 +331,13 @@ page per provider.
 
 | Model | Modes | List price / page (parse · ocr · extract) | Notes |
 |---|---|---|---|
-| `anthropic/claude-sonnet-5` | parse `*`, ocr `*`, extract `*` | $0.01 · $0.01 · $0.01 | Claude Messages API, claude-sonnet-5 (balanced vision transcription) |
+| `anthropic/claude-sonnet-5-5` | parse `*`, ocr `*`, extract `*` | $0.01 · $0.01 · $0.01 | Claude Messages API, claude-sonnet-5-5 (balanced vision transcription; tool_choice auto) |
+| `anthropic/claude-sonnet-5` | parse, ocr, extract | $0.01 · $0.01 · $0.01 | Claude Messages API, claude-sonnet-5 (previous Sonnet, same price as Sonnet 5.5) |
 | `anthropic/claude-haiku-4-5` | parse, ocr, extract | $0.005 · $0.005 · $0.005 | Claude Messages API, claude-haiku-4-5 (cheapest, 200K context) |
-| `anthropic/claude-opus-5` | parse, ocr, extract | $0.025 · $0.025 · $0.025 | Claude Messages API, claude-opus-5 (highest accuracy) |
+| `anthropic/claude-opus-5` | parse, ocr, extract | $0.025 · $0.025 · $0.025 | Claude Messages API, claude-opus-5 |
 | `anthropic/claude-opus-5-5` | parse, ocr, extract | $0.02 · $0.02 · $0.02 | Claude Messages API, claude-opus-5-5 (current Opus; tool_choice auto, no forced tool) |
 | `anthropic/claude-haiku-5-5` | parse, ocr, extract | $0.0005 · $0.0005 · $0.0005 | Claude Messages API, claude-haiku-5-5 (cheapest Claude, 1M context) |
+| `anthropic/claude-fable-5-2` | parse, ocr, extract | $0.04 · $0.04 · $0.04 | Claude Messages API, claude-fable-5-2 (most capable Claude; tool_choice auto; requires 30-day retention) |
 
 **Mathpix** · `MATHPIX_APP_KEY` (+ `MATHPIX_APP_ID`) · docs-only — Maths-first OCR: Mathpix Markdown with LaTeX, line and word polygons.
 
@@ -340,24 +350,25 @@ page per provider.
 
 | Model | Modes | List price / page (parse · ocr · extract) | Notes |
 |---|---|---|---|
-| `datalab/fast` | parse, ocr | $0.004 · $0.004 · — | Datalab Convert mode=fast (lowest latency, digital-native documents) |
-| `datalab/balanced` | parse `*`, ocr `*` | $0.004 · $0.004 · — | Datalab Convert mode=balanced (Datalab's recommended default) |
-| `datalab/accurate` | parse, ocr | $0.01 · $0.01 · — | Datalab Convert mode=accurate (scans, dense layouts, complex tables) |
+| `datalab/lite` | parse, ocr | $0.000375 · $0.000375 · — | Datalab Convert mode=lite (text layer only, no images or LLM; cheapest) |
+| `datalab/fast` | parse, ocr | $0.001 · $0.001 · — | Datalab Convert mode=fast (lowest latency, digital-native documents) |
+| `datalab/balanced` | parse `*`, ocr `*` | $0.003 · $0.003 · — | Datalab Convert mode=balanced (Datalab's recommended default) |
+| `datalab/accurate` | parse, ocr | $0.0075 · $0.0075 · — | Datalab Convert mode=accurate (scans, dense layouts, complex tables) |
 
-**Unstructured** · `UNSTRUCTURED_API_KEY` · docs-only — The partitioner behind many RAG pipelines; flat per-page price across strategies.
+**Unstructured** · `UNSTRUCTURED_API_KEY` · docs-only — The partitioner behind many RAG pipelines; priced per strategy (`auto` is an estimate).
 
 | Model | Modes | List price / page (parse · ocr · extract) | Notes |
 |---|---|---|---|
-| `unstructured/hi_res` | parse `*`, ocr `*` | $0.015 · $0.015 · — | Unstructured strategy=hi_res (layout model + OCR; coordinates, table HTML, confidence) |
-| `unstructured/fast` | parse, ocr | $0.015 · $0.015 · — | Unstructured strategy=fast (text-layer extraction, no OCR, rejects images) |
+| `unstructured/hi_res` | parse `*`, ocr `*` | $0.02 · $0.02 · — | Unstructured strategy=hi_res (layout model + OCR; coordinates, table HTML, confidence) |
+| `unstructured/fast` | parse, ocr | $0.002 · $0.002 · — | Unstructured strategy=fast (text-layer extraction, no OCR, rejects images) |
 | `unstructured/auto` | parse, ocr | $0.015 · $0.015 · — | Unstructured strategy=auto (routes each page to fast / hi_res / VLM) |
 
 **Upstage Document Parse** · `UPSTAGE_API_KEY` · docs-only — Korean/English layout parsing to HTML or markdown.
 
 | Model | Modes | List price / page (parse · ocr · extract) | Notes |
 |---|---|---|---|
-| `upstage/document-parse` | parse `*`, ocr `*` | $0.01 · $0.01 · — | Upstage Document Parse (layout to HTML/Markdown; 100 pages sync, 1000 async) |
-| `upstage/document-parse-nightly` | parse, ocr | $0.01 · $0.01 · — | Upstage Document Parse nightly build (newest layout model, may change without notice) |
+| `upstage/document-parse` | parse `*`, ocr `*` | $0.01 · $0.01 · — | Upstage Document Parse (layout to HTML/Markdown; 100 pages sync, 2000 async) |
+| `upstage/document-parse-nightly` | parse, ocr | $0.01 · $0.01 · — | Upstage Document Parse nightly build (unverified: not on Upstage's model pages; may change without notice) |
 
 **Landing AI (Agentic Document Extraction)** · `LANDINGAI_API_KEY` · docs-only — Agentic Document Extraction (DPT-2): parse, then extract against your schema.
 
@@ -389,6 +400,14 @@ page per provider.
 | `opendocrouter/xingchen-agi/teleocr` | parse, ocr | $0.002702 · $0.002702 · — | TeleOCR (open model hosted by the router) |
 | `opendocrouter/rednote-hilab/dots.mocr` | parse, ocr | $0.00397 · $0.00397 · — | dots.mocr (open model hosted by the router) |
 | `opendocrouter/paddlepaddle/paddleocr-vl-1.6` | parse, ocr | $0.002111 · $0.002111 · — | PaddleOCR-VL-1.6 (open model hosted by the router) |
+| `opendocrouter/google/gemini-4-argon` | parse, ocr | $0.019263 · $0.019263 · — | Gemini 4 Argon |
+| `opendocrouter/meta/muse-spark-1.3-minimal` | parse, ocr | $0.009557 · $0.009557 · — | Muse Spark 1.3 (minimal reasoning) |
+| `opendocrouter/meta/muse-wonder-1.0-minimal` | parse, ocr | $0.039405 · $0.039405 · — | Muse Wonder 1.0 (minimal reasoning) |
+| `opendocrouter/mistral/mistral-ocr-4-1` | parse, ocr | $0.003998 · $0.003998 · — | Mistral OCR 4.1 |
+| `opendocrouter/mistral/mistral-ocr-4-1-annotations` | parse, ocr | $0.004997 · $0.004997 · — | Mistral OCR 4.1 with annotations |
+| `opendocrouter/llamaindex/ocria-1` | parse, ocr | $0.013037 · $0.013037 · — | OCRia-1 (LlamaIndex) |
+| `opendocrouter/lightonai/lightonocr-3-1b` | parse, ocr | $0.003192 · $0.003192 · — | LightOnOCR-3-1B (open model hosted by the router; cold starts) |
+| `opendocrouter/nvidia/nemotron-3.5-parse` | parse, ocr | $0.000733 · $0.000733 · — | Nemotron 3.5 Parse (open model hosted by the router; cold starts) |
 
 **Self-hosted engines** · no key · $0/page — out-of-process: a local binary or a server you run. Tesseract and Docling are verified locally; PaddleOCR and vLLM are docs-only.
 
@@ -399,7 +418,7 @@ page per provider.
 | `paddleocr/default` | ocr `*` (native), parse `*` (PP-StructureV3) | $0 · $0 · — | your PaddleOCR serving (`PADDLEOCR_BASE_URL`); docs-only |
 | `paddleocr/vl` | parse, ocr | $0 · $0 · — | your PaddleOCR-VL pipeline serving (`PADDLEOCR_VL_BASE_URL`; PaddleOCR-VL-1.6 by default): layout + 0.9B VLM; docs-only |
 | `vllm/infinity-parser2-flash` | parse `*`, ocr `*` | $0 · $0 · — | `infly/Infinity-Parser2-Flash` on your `vllm serve` (`VLLM_BASE_URL`): page images, layout blocks with boxes; docs-only |
-| `vllm/dots.mocr` | parse, ocr | $0 · $0 · — | `rednote-hilab/dots.mocr` on your `vllm serve` (`VLLM_BASE_URL`): page images, layout blocks with boxes; docs-only |
+| `vllm/dots.mocr` | parse, ocr | $0 · $0 · — | `dots-studio/dots.mocr` on your `vllm serve` (`VLLM_BASE_URL`): page images, layout blocks with boxes; docs-only |
 
 ### Keep your Reducto / Extend / LlamaParse code
 

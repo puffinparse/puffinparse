@@ -21,9 +21,9 @@
 //! size in the same space as the boxes. `provider_options` are merged into the request body
 //! (e.g. `useDocOrientationClassify`, `textRecScoreThresh`). No API key.
 //!
-//! By default the server only processes the first 10 pages of a PDF
-//! (`Serving.extra.max_num_input_imgs` in the pipeline config); when fewer pages come back than
-//! `dataInfo.numPages` reports, `paddleocr_pages_truncated` is set in the response metadata.
+//! Current servers process the whole PDF by default, but a pipeline config can cap the page count
+//! (`Serving.extra.max_num_input_imgs`; older releases defaulted to 10); when fewer pages come back
+//! than `dataInfo.numPages` reports, `paddleocr_pages_truncated` is set in the response metadata.
 
 use crate::error::{Error, Result};
 use crate::http::{self, Deadline, Retry};

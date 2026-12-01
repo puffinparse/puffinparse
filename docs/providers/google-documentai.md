@@ -41,6 +41,12 @@ pages** (first 1 000 pages/month free, $0.60 above 5 M/month); Layout Parser **$
 Form Parser and Custom Extractor **$30 / 1 000 pages** ($20 above 1 M/month). Volume tiers and the
 free allowance are not modelled — `cost_usd` uses the first paid tier.
 
+`google_documentai/prebuilt` is priced at the Custom Extractor rate ($0.03 / page). The pretrained
+specialized parsers bill differently, **per document** (checked 2026-12-01): Invoice and Expense
+parsers $0.10 per document (counted per 10 pages), W2 and pay slip $0.30 per document, bank
+statement $0.75 per document. For those processors the per-page estimate is only a rough guide;
+override it with `set_pricing()` if you run one at volume.
+
 The model **must match the processor you configured**: sending a Layout Parser id while asking for
 `google_documentai/ocr` yields a document with no `pages[]`, and the parse falls back to
 `documentLayout` if it is present. A bare `model="google_documentai"` resolves to `ocr` for `parse`
