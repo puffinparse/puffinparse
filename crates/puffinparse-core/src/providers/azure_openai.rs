@@ -91,7 +91,9 @@ fn target<'a>(request: &DocumentRequest, api_key: &'a str, base: Option<&'a str>
         name: NAME,
         url: format!("{}/openai/v1/responses", resolve_endpoint(request)?),
         auth: Auth::Header(KEY_HEADER, api_key),
-        sampling_model: base,
+        // Only a base model PuffinParse knows decides temperature vs reasoning; an unknown one (a
+        // fine-tune, a typo) gets neither, like no base model at all.
+        sampling_model: base.filter(|b| openai::per_page_estimate(b).is_some()),
         private_options: &[OPT_BASE_MODEL],
     })
 }
@@ -204,6 +206,36 @@ mod tests {
         assert!(resp.usage.provider_cost_usd.is_none(), "an empty price table prices nothing");
         // 2840 * $0.20/1M + 366 * $1.20/1M, the openai gpt-5.6-luna list price.
         assert!((cost.unwrap() - 0.0010072).abs() < 1e-9, "{cost:?}");
+    }
+
+    /// A redacted response from a live GlobalStandard deployment (gpt-5.6-luna, two-page PDF): it
+    /// carries Azure's own `content_filters` block and a reasoning item before the message.
+    const LIVE_FIXTURE: &str = include_str!("../../tests/fixtures/azure_openai_responses_parse_live.json");
+
+    #[test]
+    fn normalizes_a_live_response() {
+        let raw: Value = serde_json::from_str(LIVE_FIXTURE).unwrap();
+        assert!(raw["content_filters"].is_array(), "Azure adds content filter results");
+        let text = openai::output_text_for(NAME, &raw).unwrap();
+        let data: Value = serde_json::from_str(&text).unwrap();
+        let call = Completion::new(raw, data);
+        assert_eq!((call.input_tokens, call.output_tokens), (6275, 736));
+        let cost = call_cost(Some("gpt-5.6-luna"), &call);
+        let resp = vlm::parse_response(NAME, &[], &pdf_request(), "gpt-5.6-luna", call);
+        assert_eq!(resp.usage.pages, 2);
+        assert!(resp.pages[0].markdown.contains("A Short History of the Harbor"), "{}", resp.pages[0].markdown);
+        // 6275 * $0.20/1M + 736 * $1.20/1M.
+        assert!((cost.unwrap() - 0.0021382).abs() < 1e-9, "{cost:?}");
+    }
+
+    #[test]
+    fn only_a_known_base_model_picks_the_sampling_field() {
+        let mut req = pdf_request();
+        req.base_url = Some("https://res.openai.azure.com".into());
+        // A fine-tune or a typo is not in the OpenAI price table: no temperature, no reasoning.
+        assert_eq!(target(&req, "k", Some("my-finetune")).unwrap().sampling_model, None);
+        assert_eq!(target(&req, "k", Some("gpt-5.6-luna")).unwrap().sampling_model, Some("gpt-5.6-luna"));
+        assert_eq!(target(&req, "k", None).unwrap().sampling_model, None);
     }
 
     #[test]

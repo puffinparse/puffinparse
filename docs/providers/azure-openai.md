@@ -19,7 +19,7 @@
 | Docs | <https://learn.microsoft.com/azure/ai-foundry/openai/how-to/responses> |
 | Endpoint called | `POST {endpoint}/openai/v1/responses`: the v1 Responses API, no `api-version` parameter. One synchronous call per document, no polling. |
 | Modes | `parse`, `ocr` (derived from `parse`), `extract` |
-| Checked against | 2026-11-30, **against the published docs only**: no Azure key was available, so the fixture is built from the documented response shape and the live test is `#[ignore]` |
+| Checked against | 2026-12-01, live: a GlobalStandard `gpt-5.6-luna` deployment in East US (PDF parse and image extraction); the `#[ignore]` live test passes. `tests/fixtures/azure_openai_responses_parse.json` follows the documented shape; `azure_openai_responses_parse_live.json` is a redacted live response |
 | Implementation | `crates/puffinparse-core/src/providers/azure_openai.rs` (the request and response handling is shared with `openai.rs`) |
 
 This is the [OpenAI provider](openai.md) pointed at an Azure OpenAI resource: same Responses API
@@ -56,8 +56,8 @@ case-insensitive as usual. `puffinparse models` lists the provider once, as
   ~1,500 input + ~700 output tokens per page as `openai/*`; the call cost uses the real
   `usage.input_tokens` / `usage.output_tokens`.
 * **Unset or unknown, the cost is unknown**: `cost_usd` is `None`, `estimate_cost` returns `None`,
-  and `eval` lists the model under `unpriced_models`. An `eval run` with an unpriced model is not
-  refused, but it needs an explicit `max_cost_usd`, as for any model without a list price.
+  and `eval` lists the model under `unpriced_models`. `eval run` refuses an unpriced model, because
+  a spending cap cannot bound what it cannot price.
 * These are **OpenAI's** list prices. Azure bills its own rates, which can differ by deployment
   type (Global, Data Zone, Regional) and region; check the
   [Azure OpenAI pricing page](https://azure.microsoft.com/pricing/details/cognitive-services/openai-service/)
@@ -95,8 +95,9 @@ header), JSON body:
   `input_image`, anything else is an `input` error before any network call.
 * **PDF input needs a deployment that accepts file input.** Azure added PDF `input_file` support to
   the Responses API for vision-capable models, but availability depends on the model, the
-  deployment type and the region. **This is unverified until a live run**; if your deployment
-  rejects `input_file`, convert pages to images (`input_image` is the long-standing path).
+  deployment type and the region. It works on a GlobalStandard `gpt-5.6-luna` deployment (verified
+  live); other deployments may differ, and if yours rejects `input_file`, convert pages to images
+  (`input_image` is the long-standing path).
 * **Sampling depends on the base model.** With a known gpt-4.x base model PuffinParse sends
   `temperature: 0`; with a reasoning model (gpt-5.x, gpt-6) it sends `reasoning: {"effort": "low"}`.
   **Without a base model it sends neither**, because each family rejects the other's field; the
@@ -162,17 +163,22 @@ when you create it.
 * **The model is the deployment name, case kept.** `azure_openai/prod-luna` and
   `azure_openai/Prod-Luna` are different deployments to Azure. Every other provider's model ids are
   lowercased; this one is not.
-* **Pricing needs a base model** (§2). Without `AZURE_OPENAI_MODEL` or `base_model` the cost is
-  `None`, and an `eval run` needs an explicit spending cap.
-* **Without a base model no sampling field is sent** (§3), so a reasoning deployment runs at its
-  default effort, which can cost more output tokens than the OpenAI provider's `low`.
-* **PDF input is per deployment and unverified** (§3).
+* **Pricing needs a base model** (§2). Without `AZURE_OPENAI_MODEL`, `base_model` or a
+  `set_pricing` entry the cost is `None`, and `eval run` refuses the deployment.
+* **Without a known base model no sampling field is sent** (§3), so a reasoning deployment runs at
+  its default effort, which can cost more output tokens than the OpenAI provider's `low`. A base model
+  PuffinParse does not know (a fine-tune, a typo) is treated the same way.
+* **PDF input is per deployment** (§3): verified on a GlobalStandard deployment, not on every type and region.
 * **Strict structured outputs**, **no geometry**, **prompt-level `pages`** and **hallucination as
   the failure mode** all apply exactly as in [OpenAI's gotchas](openai.md#6-gotchas).
-* **Data handling** follows your Azure resource: prompts and completions are not used for training;
-  abuse monitoring may store flagged content for up to 30 days unless Microsoft approves your
-  exemption; data stays in the resource's geography (or data zone, for Data Zone deployments).
-  `puffinparse eval recommend` shows the summary with sources.
+* **Data handling** follows your Azure resource and its deployment type: prompts and completions
+  are not used for training; abuse monitoring may store flagged content in the resource's geography
+  unless Microsoft approves modified abuse monitoring. **Where documents are processed depends on
+  the deployment type:** regional (Standard) deployments process within the resource's geography,
+  Data Zone deployments anywhere in the data zone (e.g. the US), and **Global** deployments in any
+  geography where the model is deployed. Data stored at rest stays in the resource's geography for
+  all three. If documents must be processed in one geography, use a regional or Data Zone
+  deployment. `puffinparse eval recommend` shows the summary with sources.
 
 ## 7. Useful `provider_options` passthrough
 
