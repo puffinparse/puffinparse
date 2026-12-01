@@ -70,10 +70,13 @@ for (var p = 0; p < doc.countPages(); p++) {
   // Text outside the visible area is removed too: four boxes around the crop box.
   var b = page.getBounds(), M = 100000;
   var outside = [[-M, -M, M, b[1]], [-M, b[3], M, M], [-M, b[1], b[0], b[3]], [b[2], b[1], M, b[3]]];
+  // Off the page, text and the pixels of images go (an image drawn there is never seen, but a
+  // parser could still read it).
   for (var o = 0; o < outside.length; o++) page.createAnnotation("Redact").setRect(outside[o]);
+  page.applyRedactions(false, 2, 0, 0);
+  // Under the values, only the text goes: no black boxes, images and line art untouched.
   for (var i = 0; i < items.length; i++) page.createAnnotation("Redact").setRect(items[i].rect);
-  // Remove only the text under the boxes: no black boxes, images and line art untouched.
-  page.applyRedactions(false, 0, 0, 0);
+  if (items.length) page.applyRedactions(false, 0, 0, 0);
   pageObj = page.getObject();
   drop(pageObj, ["Annots", "Metadata", "Thumb", "PieceInfo", "AA", "B"]);
   if (!items.length) continue;

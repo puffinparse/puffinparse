@@ -4,7 +4,11 @@
 //! process fail closed. After a copy is written, every real value replaced in it and every term the
 //! user gave for it (a person's or household's single name words, written Capitalised or ALL CAPS;
 //! a firm's, address's or untyped term's whole text and each pair of adjacent distinctive words)
-//! is searched for, case-insensitively and on word boundaries, in four places:
+//! is searched for, case-insensitively and on word boundaries, in four places. The pattern
+//! detectors also run over each place: an email, phone number, SSN, ... that is neither one of the
+//! copy's fakes nor a word the edit read and kept fails the copy too, which catches what the edit
+//! never saw (text MuPDF does not extract, values inside images). Turned renders are searched for
+//! the replaced values only, since a fake read upside down can look like another number.
 //!
 //! - `text layer`: poppler's `pdftotext` over an area far larger than the page, so text drawn off
 //!   the page counts too;
@@ -153,20 +157,29 @@ async fn text_layer(copy: &Path) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-/// OCR of every rendered page, plus each page in `turned` rendered at a quarter, half and three
-/// quarters turn (MuPDF's `mutool draw -R`).
-async fn ocr(copy: &Path, dpi: u32, turned: &BTreeSet<usize>, scratch: &Path) -> Result<String, String> {
+/// OCR'd words, one line of text per line OCR found.
+fn ocr_lines(words: &[anonymize::PageWord], text: &mut String) {
+    for (k, w) in words.iter().enumerate() {
+        if k > 0 && w.line != words[k - 1].line {
+            text.push('\n');
+        }
+        text.push_str(&w.text);
+        text.push(' ');
+    }
+    text.push('\n');
+}
+
+/// OCR of every rendered page upright, and of each page in `turned` rendered at a quarter, half
+/// and three quarters turn (MuPDF's `mutool draw -R`).
+async fn ocr(copy: &Path, dpi: u32, turned: &BTreeSet<usize>, scratch: &Path) -> Result<(String, String), String> {
     let dir = scratch.join("verify-ocr");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let mut text = String::new();
     for img in anonymize::render_pdf(copy, &dir, dpi).await? {
-        for w in anonymize::page_words(&img).await? {
-            text.push_str(&w.text);
-            text.push(' ');
-        }
-        text.push('\n');
+        ocr_lines(&anonymize::page_words(&img).await?, &mut text);
     }
+    let mut turned_text = String::new();
     let cmd = stext::mutool_cmd();
     for page in turned {
         for angle in [90, 180, 270] {
@@ -185,14 +198,10 @@ async fn ocr(copy: &Path, dpi: u32, turned: &BTreeSet<usize>, scratch: &Path) ->
                 n.as_ref(),
             ];
             run(&cmd, &args, stext::MUTOOL_HINT).await?;
-            for w in anonymize::page_words(&img).await? {
-                text.push_str(&w.text);
-                text.push(' ');
-            }
-            text.push('\n');
+            ocr_lines(&anonymize::page_words(&img).await?, &mut turned_text);
         }
     }
-    Ok(text)
+    Ok((text, turned_text))
 }
 
 /// Decode a PDF string's bytes: UTF-16 or UTF-8 with a byte-order mark, UTF-8, else
@@ -360,30 +369,65 @@ async fn metadata(copy: &Path, scratch: &Path) -> Result<String, String> {
     Ok(pdf_text(&data))
 }
 
-/// Check a copy: the channels in which any probe is still readable (empty when the copy is clean).
+/// Whether the pattern detectors (`kinds`: emails, phones, SSNs, ...) still find a value in
+/// `text` that is not part of one of the copy's `allowed` texts: its own fakes, and the words the
+/// edit read and left as they were (a case number another extractor splits so that it looks like
+/// a phone number). This catches personal data the edit never saw: text MuPDF does not extract
+/// (clipped, broken encodings) or values inside an image.
+pub fn unreplaced(text: &str, kinds: &[String], allowed: &[String]) -> bool {
+    if kinds.is_empty() {
+        return false;
+    }
+    let words: Vec<anonymize::PageWord> = text
+        .lines()
+        .enumerate()
+        .flat_map(|(line, l)| {
+            l.split_whitespace().map(move |t| anonymize::PageWord {
+                text: t.to_string(),
+                bbox: puffinparse_core::BBox { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 },
+                line,
+            })
+        })
+        .collect();
+    let allowed: Vec<String> = allowed.iter().map(|f| compact(f)).collect();
+    anonymize::detect_terms(&words, kinds, &[]).into_iter().any(|(i, _)| {
+        let c = compact(&words[i].text);
+        c.chars().count() >= 2 && !allowed.iter().any(|f| f.contains(&c))
+    })
+}
+
+/// Check a copy: the channels in which any probe, or any personal data of the `kinds` that is
+/// not in `allowed` (see [`unreplaced`]), is still readable (empty when the copy is clean).
 pub async fn check(
     copy: &Path,
     probes: &[Probe],
+    kinds: &[String],
+    allowed: &[String],
     dpi: u32,
     turned: &BTreeSet<usize>,
     scratch: &Path,
 ) -> Result<Vec<&'static str>, String> {
-    if probes.is_empty() {
-        return Ok(Vec::new());
-    }
+    let leaks = |text: &str| found(text, probes) || unreplaced(text, kinds, allowed);
     let mut failed = Vec::new();
-    if found(&text_layer(copy).await?, probes) {
+    if leaks(&text_layer(copy).await?) {
         failed.push("text layer");
     }
     let layer = stext::read(copy, scratch).await?;
-    let st: String = layer.iter().flat_map(|p| p.words.iter().map(stext::Word::text)).collect::<Vec<_>>().join(" ");
-    if found(&st, probes) {
+    let st: String = layer
+        .iter()
+        .map(|p| p.words.iter().map(stext::Word::text).collect::<Vec<_>>().join(" "))
+        .collect::<Vec<_>>()
+        .join("\n");
+    if leaks(&st) {
         failed.push("stext");
     }
-    if found(&metadata(copy, scratch).await?, probes) {
+    if leaks(&metadata(copy, scratch).await?) {
         failed.push("metadata");
     }
-    if found(&ocr(copy, dpi, turned, scratch).await?, probes) {
+    // Turned renders are searched for the replaced values only: read sideways or upside down,
+    // a fake can look like some other number ("6882-6628" upside down reads "8299-2889").
+    let (upright, sideways) = ocr(copy, dpi, turned, scratch).await?;
+    if leaks(&upright) || found(&sideways, probes) {
         failed.push("rendered page");
     }
     Ok(failed)
@@ -412,6 +456,22 @@ mod tests {
         assert!(found("BLUE HERON fund", &p), "two adjacent words of a firm");
         assert!(!found("a blue sky over Heron Lake", &p), "one common word alone is not the firm");
         assert!(!found("call 575 555 0123", &p));
+    }
+
+    #[test]
+    fn personal_data_left_unreplaced_is_found_but_fakes_are_not() {
+        let kinds: Vec<String> = ["email", "phone", "ssn", "account"].iter().map(|k| k.to_string()).collect();
+        let fakes = ["951-40-5924".to_string(), "(415) 555-0145".to_string(), "amos.orr@example.com".to_string()];
+        let clean = "SSN 951-40-5924 phone (415) 555-0145\nmail amos.orr@example.com total 1,234.56";
+        assert!(!unreplaced(clean, &kinds, &fakes));
+        assert!(unreplaced("SSN 987-65-4321", &kinds, &fakes));
+        assert!(unreplaced("write to bob@corp.com", &kinds, &fakes));
+        assert!(unreplaced("call (415) 555-2671", &kinds, &fakes));
+        assert!(unreplaced("Account 88412093", &kinds, &fakes));
+        assert!(!unreplaced("SSN 987-65-4321", &[], &fakes));
+        // A number the edit read and kept is not a leak however another extractor splits it.
+        let kept = ["D-307-CV-2011-02942".to_string()];
+        assert!(!unreplaced("No. 307 -2011-02942", &kinds, &kept));
     }
 
     #[test]
