@@ -5,7 +5,9 @@
 > packages) were installed in the development sandbox on 2026-09-24; the `#[ignore]`d live test
 > in `providers/tesseract.rs` passes and the fixture
 > `crates/puffinparse-core/tests/fixtures/tesseract_headings.tsv` is real `tesseract ... tsv` output for
-> `benchmark/datasets/synthetic-v1/docs/headings_001.png`.
+> `benchmark/datasets/synthetic-v1/docs/headings_001.png`. The current release is Tesseract 5.5.5
+> (checked 2026-12-01) and 5.5.4 or later is recommended; the local verification above was run on
+> 5.3.4.
 
 ## 1. Summary
 

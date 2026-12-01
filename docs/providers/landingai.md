@@ -13,7 +13,7 @@
 | API key | `LANDINGAI_API_KEY`, falling back to `VISION_AGENT_API_KEY` (the name Landing AI's own libraries use), or `api_key` on the request — sent as `Authorization: Bearer <key>` |
 | Docs | <https://docs.landing.ai/ade/ade-overview> · <https://docs.landing.ai/ade/parse> · OpenAPI: <https://docs.landing.ai/ade/va_openapi_ade2.json> |
 | Modes | `parse` (native), `ocr` (derived from `parse`), `extract` (parse → extract, two calls) |
-| Checked against | 2026-09-11, **from documentation and the published OpenAPI spec only** — no key was available, so the `#[ignore]`d live test has not been run |
+| Checked against | 2026-09-11 (model snapshots re-checked 2026-12-01), **from documentation and the published OpenAPI spec only** — no key was available, so the `#[ignore]`d live test has not been run |
 | Implementation | `crates/puffinparse-core/src/providers/landingai.rs` |
 
 ADE parses a document into reading-order Markdown plus semantic **chunks**, each grounded to a page
@@ -34,9 +34,12 @@ up to a tenth of a credit — which for a typical page of Markdown is around 1 c
 $0.04/page estimate for the two-call `extract` mode (3 credits parse + ~1 credit extract). Treat the
 extract price as an order-of-magnitude estimate: it scales with document *length*, not page count.
 
-Pin a snapshot with `provider_options={"model": "dpt-2-20260410"}`; available values are `dpt-2`,
-`dpt-2-latest` and the dated snapshots (`dpt-2-20250919`, `-20251103`, `-20260302`, `-20260410`).
-`dpt-1` and `dpt-2-mini` are **deprecated and rejected by the API**.
+Pin a snapshot with `provider_options={"model": "dpt-2-20260903"}`. The accepted values are
+`dpt-2`, `dpt-2-latest` and `dpt-2-20260903` (checked 2026-12-01); the older dated snapshots
+(`dpt-2-20250919`, `-20251103`, `-20260302`, `-20260410`) are no longer maintained, and `dpt-1` and
+`dpt-2-mini` are **deprecated and rejected by the API**. `dpt-2-20260903` returns `confidence: null`
+in its grounding entries, so `Block.confidence` is `None` with it. The extract model
+`extract-latest` now resolves to `extract-20260903`.
 
 ## 3. Request flow PuffinParse uses
 
@@ -97,7 +100,7 @@ obvious next addition; the sync endpoint's own gateway timeout is 475 s.
 | `chunks[].type` | `Block.type` | Mapping below. |
 | `chunks[].grounding.page` | `Block.page_number` | **Zero-indexed on the wire**, +1 in PuffinParse. |
 | `chunks[].grounding.box` | `Block.bbox` | `{left, top, right, bottom}`, already normalised 0–1 with a top-left origin → `{x0, y0, x1, y1}`. |
-| `grounding[<chunk id>].confidence` | `Block.confidence` | Only text-ish chunks carry one. |
+| `grounding[<chunk id>].confidence` | `Block.confidence` | Only text-ish chunks carry one; `null` (→ `None`) on `dpt-2-20260903`. |
 | `splits[]` with `class == "page"` | `Page.markdown` / `Page.text` | Preferred over joining the chunks; `pages[0] + 1` is the page number. |
 | `metadata.page_count` | `Usage.pages` | Falls back to the number of reconstructed pages. |
 | `metadata.credit_usage` | `Usage.credits` | Only when > 0. |
@@ -159,7 +162,7 @@ parses: a large document needs `timeout` ≥ 500 or the Parse Jobs API.
   DPT-2), which is current and documented. A newer **Gen2** (`api.ade.landing.ai/v2/parse`, DPT-3,
   character-span grounding, a structure tree instead of chunks) is live with a different response
   shape; supporting it means a second model (`landingai/dpt-3`) and a second normaliser, not a base-URL
-  switch. The *legacy* `v1/tools/agentic-document-analysis` endpoint and the `agentic-doc` library are
+  switch. DPT-3 is not supported by PuffinParse yet. The *legacy* `v1/tools/agentic-document-analysis` endpoint and the `agentic-doc` library are
   deprecated and return errors.
 * **Auth header ambiguity.** Every code sample in the docs uses `Authorization: Bearer <key>` (what
   PuffinParse sends), but the OpenAPI security scheme is named "Basic Auth" with
@@ -195,7 +198,7 @@ parses: a large document needs `timeout` ≥ 500 or the Parse Jobs API.
 ```python
 # 1. Pin a model snapshot so results do not move under you.
 puffinparse.parse("doc.pdf", model="landingai/dpt-2",
-              provider_options={"model": "dpt-2-20260410"})
+              provider_options={"model": "dpt-2-20260903"})
 
 # 2. Password-protected PDF.
 puffinparse.parse("locked.pdf", model="landingai/dpt-2",

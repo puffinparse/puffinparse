@@ -834,6 +834,20 @@ mod tests {
     }
 
     #[test]
+    fn turbo_is_an_extract_only_tier() {
+        let req = ExtractRequest::new(DocumentRequest::from_url("u"), json!({"type": "object"}));
+        assert_eq!(build_extract_config(&req, "turbo").unwrap()["tier"], "turbo");
+        assert_eq!(tier_credits_per_page("turbo"), Some(35.0));
+        assert!(form_fields(&DocumentRequest::from_url("u"), "turbo").is_err(), "turbo has no parse tier");
+        use crate::model::ModelRef;
+        use crate::types::Mode;
+        assert_eq!(ModelRef::parse_for("llamaparse/turbo", Mode::Extract).unwrap().qualified(), "llamaparse/turbo");
+        assert!(ModelRef::parse_for("llamaparse/turbo", Mode::Parse).is_err());
+        let price = crate::pricing::price_per_page("llamaparse/turbo", Mode::Extract).unwrap();
+        assert!((price - 0.04375).abs() < 1e-12, "{price}");
+    }
+
+    #[test]
     fn form_fields_convert_pages_and_options() {
         let req = DocumentRequest::from_url("https://x/y.pdf")
             .pages("1-3,5")

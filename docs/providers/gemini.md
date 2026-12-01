@@ -11,10 +11,10 @@
 | Provider name | `gemini` |
 | Base URL | `https://generativelanguage.googleapis.com` (override: `base_url` on the request, or `GEMINI_BASE_URL`) |
 | API key | `GEMINI_API_KEY` (or `api_key` on the request) — sent as the header `x-goog-api-key: AIza…` |
-| Docs | <https://ai.google.dev/gemini-api/docs> |
+| Docs | <https://aistudio.google.com/docs> |
 | API version | Path-versioned; PuffinParse uses `/v1beta` (the Files API and the newest models live there). `/v1` serves the same `generateContent` method. |
 | Modes | `parse`, `ocr` (derived from `parse`), `extract` |
-| Checked against | 2026-09-11 against the documented wire format; **the live call was not exercised** — see §6, "Unverified against a live key" |
+| Checked against | 2026-12-01 (models and prices; wire format 2026-09-11) against the documentation; **the live call was not exercised** — see §6, "Unverified against a live key" |
 | Implementation | `crates/puffinparse-core/src/providers/gemini.rs` |
 
 Gemini is not a document-AI product but a general vision LLM: PuffinParse sends the file plus a
@@ -29,36 +29,47 @@ provider (Reducto, Extend, LlamaParse, Azure, Textract) instead.
 
 ## 2. Models exposed by PuffinParse
 
-The PuffinParse model name is the Gemini model id minus the `gemini-` prefix.
+The PuffinParse model name is the Gemini model id minus the `gemini-` prefix. Prices and models
+checked 2026-12-01 against <https://aistudio.google.com/docs/pricing>,
+<https://aistudio.google.com/docs/deprecations> and
+<https://aistudio.google.com/docs/models/gemini-4-hydrogen>.
 
-| Model | API model id | Token price (in / out, per 1M) | `pricing.json` per-page estimate |
+| Model | API model id | Token price (in / out, per 1M) | `pricing.json` per-page estimate (parse / extract) |
 |---|---|---|---|
-| `gemini/2.5-flash` *(default)* | `gemini-2.5-flash` | $0.30 / $2.50 | $0.00245 |
-| `gemini/2.5-pro` | `gemini-2.5-pro` | $1.25 / $10.00 (>200k prompt tokens: $2.50 / $15.00) | $0.009875 |
-| `gemini/2.5-flash-lite` | `gemini-2.5-flash-lite` | $0.10 / $0.40 | $0.00047 |
-| `gemini/3.5-flash` | `gemini-3.5-flash` | $1.50 / $9.00 | $0.00945 |
-| `gemini/3.5-flash-lite` | `gemini-3.5-flash-lite` | $0.30 / $2.50 | $0.00245 |
-| `gemini/3.8-flash` | `gemini-3.8-flash` | $0.75 / $3.75 *(introductory, through 2026-12-31; $1.50 / $7.50 after)* | $0.004125 |
-| `gemini/3.8-flash-low` | `gemini-3.8-flash` + `thinkingConfig.thinkingLevel: "low"` | same as `3.8-flash` | $0.004125 |
-| `gemini/3-flash-preview` | `gemini-3-flash-preview` | $0.50 / $3.00 | $0.00315 |
+| `gemini/4-hydrogen` *(default)* | `gemini-4-hydrogen` | $1.50 / $7.50 (thinking billed as output) | $0.00825 / $0.0045 |
+| `gemini/4-hydrogen-low` | `gemini-4-hydrogen` + `thinkingConfig.thinkingLevel: "low"` | same as `4-hydrogen` | $0.00825 / $0.0045 |
+| `gemini/4-neon` | `gemini-4-neon` | $3.00 / $15.00 (premium) | $0.0165 / $0.009 |
+| `gemini/3.8-flash` | `gemini-3.8-flash` | $0.75 / $3.75 *(introductory, through 2026-12-31; $1.50 / $7.50 from 2027-01-01)* | $0.004125 / $0.00225 |
+| `gemini/3.8-flash-low` | `gemini-3.8-flash` + `thinkingConfig.thinkingLevel: "low"` | same as `3.8-flash` | $0.004125 / $0.00225 |
+| `gemini/3.6-flash` | `gemini-3.6-flash` | $0.75 / $3.75 *(introductory, through 2026-12-31; $1.50 / $7.50 from 2027-01-01)* | $0.004125 / $0.00225 |
+| `gemini/3.5-flash-lite` | `gemini-3.5-flash-lite` | $0.30 / $2.50 | $0.00245 / $0.0012 |
+| `gemini/3-flash-preview` | `gemini-3-flash-preview` | $0.50 / $3.00 | $0.00315 / $0.00165 |
+| `gemini/2.5-flash` *(deprecated)* | `gemini-2.5-flash`, routed by Google to `gemini-3.5-flash-lite` since 2026-12-01 | $0.30 / $2.50 (the target's price) | $0.00245 / $0.0012 |
+| `gemini/2.5-pro` *(deprecated)* | `gemini-2.5-pro`, routed by Google to `gemini-3.8-flash` | $0.75 / $3.75 (the target's price) | $0.004125 / $0.00225 |
+| `gemini/3.5-flash` *(deprecated 2026-10-08)* | `gemini-3.5-flash`, routed by Google to `gemini-3.6-flash` | $0.75 / $3.75 (the target's price) | $0.004125 / $0.00225 |
+| `gemini/2.5-flash-lite` | `gemini-2.5-flash-lite` (not available to new API users) | $0.10 / $0.40 | $0.00047 / $0.00027 |
 
-All eight support `parse`, `ocr` and `extract` — the mode is a prompt + schema, not an endpoint, so
-every model serves every mode. The 2.5 trio is the safe default; the 3.x entries come from the
-models page and the changelog (3.5 Flash GA 2026-05-19, 3.5 Flash-Lite GA 2026-07-21, 3.8 Flash GA
-2026-09-02) and have not been exercised against a live key here.
+All twelve support `parse`, `ocr` and `extract` — the mode is a prompt + schema, not an endpoint, so
+every model serves every mode.
 
-`3-flash-preview` and `3.8-flash-low` were added 2026-10-08 from the official pages:
-<https://ai.google.dev/gemini-api/docs/models/gemini-3-flash-preview> (model code
-`gemini-3-flash-preview`, preview; inputs text, image, video, audio and PDF),
-<https://ai.google.dev/gemini-api/docs/pricing> (Gemini 3 Flash preview $0.50 in / $3.00 out per 1M,
-thinking included) and <https://ai.google.dev/gemini-api/docs/generate-content/thinking> (Gemini 3
-models take `generationConfig.thinkingConfig.thinkingLevel`; 3.8 Flash accepts `low`, `medium`
-(its default) and `high`, not `minimal`). **`3.8-flash-low` is a preset, not a separate API model**:
-it calls `gemini-3.8-flash` and sets `thinkingLevel: "low"`, the variant OpenDocRouter runs. Thinking
-tokens are billed as output, so the low level is what makes it cheaper in practice; the per-page
-estimate (which ignores thinking) is the same as `3.8-flash`. Pass
+**The default is `4-hydrogen`** (it was `2.5-flash` before 2026-12-01). Its default thinking level
+is `high`, and thinking tokens are billed as output, so its real cost per page sits above the
+per-page estimate. **`4-hydrogen-low` is a preset, not a separate API model**: it calls
+`gemini-4-hydrogen` with `thinkingLevel: "low"`, which costs about 30% less in practice for the
+same transcription. `3.8-flash-low` is the same kind of preset for `gemini-3.8-flash` (3.8 Flash
+accepts `low`, `medium`, its default, and `high`, not `minimal`;
+<https://aistudio.google.com/docs/thinking>). Pass
 `provider_options={"generationConfig": {"thinkingConfig": {"thinkingLevel": "medium"}}}` to override
-the level on either model.
+the level on any of them.
+
+**Deprecated ids keep working.** `2.5-flash`, `2.5-pro` and `3.5-flash` stay in the registry so
+existing code does not break; PuffinParse still sends the old id and Google answers with the model it
+routes to, so they are priced at that model's rate. Switch to the target model to make the choice
+explicit. `2.5-flash-lite` is still served to existing accounts but not to new API users.
+
+**`3.8-flash`, `3.8-flash-low` and `3.6-flash` double in price on 2027-01-01** (to $1.50 / $7.50 per
+1M). `pricing.json` and the token table hold the current introductory rate; override them with
+`set_pricing()` after that date if the table has not been refreshed.
 
 **Cost is computed from tokens, not from pages.** Each response's `usageMetadata` is priced exactly
 (`promptTokenCount × input + (candidatesTokenCount + thoughtsTokenCount) × output`) and lands in
@@ -71,12 +82,13 @@ per_page_usd = (1500 × input_price_per_1M + N × output_price_per_1M) / 1e6
 N = 800 output tokens for parse/ocr, 300 for extract
 ```
 
-so `gemini/2.5-flash` parse = (1500 × 0.30 + 800 × 2.50) / 1e6 = $0.00245/page, and the `extract`
-column of `pricing.json` is the same formula with N = 300 ($0.0012/page).
+so `gemini/4-hydrogen` parse = (1500 × 1.50 + 800 × 7.50) / 1e6 = $0.00825/page, and the `extract`
+column of `pricing.json` is the same formula with N = 300 ($0.0045/page).
 
 1 500 input tokens/page is a deliberately conservative blend: a PDF page bills at a flat 258 tokens
 plus the rendered-image tokens, while a full-page scan image is ~1 000–1 600 tokens. Thinking tokens
-are not in the estimate; with a thinking budget left at its default they can double the output side.
+are not in the estimate; with thinking left at its default (`high` on Gemini 4 Hydrogen) they can
+double the output side or more.
 
 A model that is not in this table can be used without a registry change:
 `provider_options={"model": "gemini-3.1-pro-preview"}` replaces the API model id verbatim (PuffinParse
@@ -277,10 +289,11 @@ request, including the Files API upload and the URL download.
   practice, but a model can still merge or drop a page. `metadata.gemini_page_count_mismatch` is the
   tripwire for PDFs; there is no equivalent check for multi-page TIFFs or images.
 * **`pages` is a suggestion.** Whole-file upload, prompt-level selection, full input billing.
-* **Thinking tokens are billed as output and are invisible in `candidatesTokenCount`.** On 2.5 models
-  a page of dense tables can spend more on reasoning than on the transcript. Set
-  `provider_options={"generationConfig": {"thinkingConfig": {"thinkingBudget": 0}}}` to turn thinking
-  off on Flash / Flash-Lite (Pro cannot go below 128; Gemini 3 models use `thinkingLevel` instead).
+* **Thinking tokens are billed as output and are invisible in `candidatesTokenCount`.** A page of
+  dense tables can spend more on reasoning than on the transcript, especially on Gemini 4 Hydrogen,
+  whose default level is `high`. Gemini 3 and 4 models take `thinkingLevel` (use the `-low` presets
+  or set it through `provider_options`); the older `thinkingBudget: 0` only applies to 2.5
+  Flash-Lite now that the other 2.5 ids are routed to newer models.
 * **Long documents hit `MAX_TOKENS` before they hit the page limit.** The 1 000-page ceiling is
   theoretical: the transcript of ~40 dense pages already approaches the 64k output budget. Split long
   PDFs with `pages`, or raise `generationConfig.maxOutputTokens`.
@@ -309,50 +322,51 @@ request, including the Files API upload and the URL download.
 ## 7. Useful `provider_options` passthrough
 
 ```python
-# 1. Turn thinking off for cheap, fast transcription (Flash / Flash-Lite only).
-puffinparse.parse("scan.png", model="gemini/2.5-flash",
-              provider_options={"generationConfig": {"thinkingConfig": {"thinkingBudget": 0}}})
+# 1. Less thinking for cheaper, faster transcription (the same as the 4-hydrogen-low preset).
+puffinparse.parse("scan.png", model="gemini/4-hydrogen",
+              provider_options={"generationConfig": {"thinkingConfig": {"thinkingLevel": "low"}}})
 
 # 2. Raise the output budget for a long PDF.
-puffinparse.parse("report.pdf", model="gemini/2.5-pro",
+puffinparse.parse("report.pdf", model="gemini/4-neon",
               provider_options={"generationConfig": {"maxOutputTokens": 65536}})
 
 # 3. Reach a model that is not in the registry.
-puffinparse.parse("doc.pdf", model="gemini/2.5-flash",
+puffinparse.parse("doc.pdf", model="gemini/4-hydrogen",
               provider_options={"model": "gemini-3.1-pro-preview"})
 
 # 4. Steer the transcription without rewriting the whole prompt.
-puffinparse.parse("statement.pdf", model="gemini/2.5-flash",
+puffinparse.parse("statement.pdf", model="gemini/4-hydrogen",
               provider_options={"prompt_suffix": "Keep every stamp and handwritten note, "
                                                  "and transcribe struck-through text as ~~text~~."})
 
 # 5. Replace the instruction entirely (the pages schema still applies).
-puffinparse.parse("form.pdf", model="gemini/2.5-flash-lite",
+puffinparse.parse("form.pdf", model="gemini/3.5-flash-lite",
               provider_options={"prompt": "Return each page of this form as a Markdown table of "
                                           "field name and value, one row per field."})
 
 # 6. Loosen safety filters for documents that trip them (medical, legal, incident reports).
-puffinparse.parse("report.pdf", model="gemini/2.5-flash",
+puffinparse.parse("report.pdf", model="gemini/4-hydrogen",
               provider_options={"safetySettings": [
                   {"category": "HARM_CATEGORY_DANGEROUS_CONTENT", "threshold": "BLOCK_NONE"},
                   {"category": "HARM_CATEGORY_HARASSMENT", "threshold": "BLOCK_NONE"}]})
 
 # 7. A system instruction, e.g. to pin the output language.
-puffinparse.parse("brief.pdf", model="gemini/2.5-flash",
+puffinparse.parse("brief.pdf", model="gemini/4-hydrogen",
               provider_options={"systemInstruction": {"parts": [{"text": "Always answer in German."}]}})
 ```
 
 ## 8. Links
 
-* Docs home: <https://ai.google.dev/gemini-api/docs>
-* Document (PDF) understanding: <https://ai.google.dev/gemini-api/docs/document-processing>
-* Image understanding: <https://ai.google.dev/gemini-api/docs/image-understanding>
-* Structured output: <https://ai.google.dev/gemini-api/docs/structured-output>
-* Models: <https://ai.google.dev/gemini-api/docs/models> · live list: `GET /v1beta/models`
-* Pricing: <https://ai.google.dev/gemini-api/docs/pricing>
-* Rate limits: <https://ai.google.dev/gemini-api/docs/rate-limits>
-* Files API: <https://ai.google.dev/gemini-api/docs/files>
-* `generateContent` reference: <https://ai.google.dev/api/generate-content>
-* API versions: <https://ai.google.dev/gemini-api/docs/api-versions>
+* Docs home: <https://aistudio.google.com/docs>
+* Document (PDF) understanding: <https://aistudio.google.com/docs/document-processing>
+* Image understanding: <https://aistudio.google.com/docs/image-understanding>
+* Structured output: <https://aistudio.google.com/docs/structured-output>
+* Models: <https://aistudio.google.com/docs/models> · live list: `GET /v1beta/models`
+* Pricing: <https://aistudio.google.com/docs/pricing> · Deprecations: <https://aistudio.google.com/docs/deprecations>
+* Thinking: <https://aistudio.google.com/docs/thinking>
+* Rate limits: <https://aistudio.google.com/docs/rate-limits>
+* Files API: <https://aistudio.google.com/docs/files>
+* `generateContent` reference: <https://aistudio.google.com/api-reference/generate-content>
+* API versions: <https://aistudio.google.com/api-reference/api-versions>
 * Interactions API (the newer surface PuffinParse does *not* use):
-  <https://ai.google.dev/gemini-api/docs/migrate-to-interactions>
+  <https://aistudio.google.com/docs/migrate-to-interactions>

@@ -6,7 +6,8 @@
 > the development sandbox on 2026-09-24. The `#[ignore]`d live test in `providers/docling.rs`
 > passes, and both fixtures (`docling_multipage.json` for `multipage_001.pdf`,
 > `docling_headings.json` for `headings_001.png`, from `benchmark/datasets/synthetic-v1`) are real
-> `GET /v1/result/{task_id}` responses from that server.
+> `GET /v1/result/{task_id}` responses from that server. The current release is docling-serve
+> 1.41.0 (checked 2026-12-01), with no breaking change to the API PuffinParse calls.
 
 ## 1. Summary
 

@@ -38,15 +38,19 @@ const PARSE_SCHEMA_NAME: &str = "puffinparse_pages";
 const EXTRACT_SCHEMA_NAME: &str = "puffinparse_extraction";
 
 /// List price in USD per **1M** tokens, `(model, input, output)`.
-/// Source: <https://developers.openai.com/api/docs/pricing> (standard tier, short context; gpt-6-luna
-/// added 2026-10-08 from <https://developers.openai.com/api/docs/models/gpt-6-luna>).
-pub const PRICES_UPDATED: &str = "2026-10-08";
+/// Source: <https://developers.openai.com/api/docs/pricing> (standard tier, short context; checked
+/// 2026-12-01).
+pub const PRICES_UPDATED: &str = "2026-12-01";
 const PRICES: &[(&str, f64, f64)] = &[
+    ("gpt-6.2-astra", 8.00, 40.00),
+    ("gpt-6.2-sol", 2.00, 10.00),
+    ("gpt-6.1-sol", 2.00, 10.00),
+    ("gpt-6.1-terra", 1.00, 5.00),
     ("gpt-6-astra", 10.00, 50.00),
+    ("gpt-6-sol", 2.00, 10.00),
     ("gpt-6-luna", 0.10, 0.50),
-    ("gpt-5.6-astra", 10.00, 50.00),
-    ("gpt-5.6-sol", 4.00, 20.00),
-    ("gpt-5.6", 4.00, 20.00),
+    ("gpt-5.6-sol", 5.00, 30.00),
+    ("gpt-5.6", 5.00, 30.00),
     ("gpt-5.6-terra", 2.00, 12.00),
     ("gpt-5.6-luna", 0.20, 1.20),
     ("gpt-5.5", 5.00, 30.00),
@@ -422,10 +426,12 @@ mod tests {
         assert_eq!(body["temperature"], 0);
         assert!(body.get("reasoning").is_none());
         assert!(supports_temperature("gpt-4o-mini") && !supports_temperature("gpt-5.6-luna"));
-        // gpt-6-luna is a reasoning model (effort none…max): no temperature, low effort.
-        let body = build_body(&req, "gpt-6-luna", json!({}), "p", "s", json!({"type": "object"})).unwrap();
-        assert!(body.get("temperature").is_none());
-        assert_eq!(body["reasoning"]["effort"], "low");
+        // gpt-6.x models are reasoning models (effort none…max): no temperature, low effort.
+        for model in ["gpt-6-luna", "gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.2-astra"] {
+            let body = build_body(&req, model, json!({}), "p", "s", json!({"type": "object"})).unwrap();
+            assert!(body.get("temperature").is_none(), "{model}");
+            assert_eq!(body["reasoning"]["effort"], "low", "{model}");
+        }
     }
 
     #[test]
@@ -579,11 +585,15 @@ mod tests {
         let round = |x: f64| (x * 1e6).round() / 1e6;
         assert_eq!(round(per_page_estimate("gpt-5.6-luna").unwrap()), 0.00114);
         assert_eq!(round(per_page_estimate("gpt-5.6-terra").unwrap()), 0.0114);
-        assert_eq!(round(per_page_estimate("gpt-5.6-sol").unwrap()), 0.02);
+        assert_eq!(round(per_page_estimate("gpt-5.6-sol").unwrap()), 0.0285);
         assert_eq!(round(per_page_estimate("gpt-6-astra").unwrap()), 0.05);
         assert_eq!(round(per_page_estimate("gpt-6-luna").unwrap()), 0.0005);
+        assert_eq!(round(per_page_estimate("gpt-6.2-astra").unwrap()), 0.04);
+        assert_eq!(round(per_page_estimate("gpt-6.2-sol").unwrap()), 0.01);
+        assert_eq!(round(per_page_estimate("gpt-6.1-terra").unwrap()), 0.005);
+        assert!(per_page_estimate("gpt-5.6-astra").is_none());
         assert!(per_page_estimate("gpt-unknown").is_none());
-        assert_eq!(PRICES_UPDATED, "2026-10-08");
+        assert_eq!(PRICES_UPDATED, "2026-12-01");
     }
 
     const SAMPLE: &str =
@@ -596,7 +606,7 @@ mod tests {
             eprintln!("skipping: OPENAI_API_KEY not set");
             return;
         }
-        let resp = crate::parse(DocumentRequest::from_path(SAMPLE).model("openai/gpt-5.6-luna").timeout_secs(240.0))
+        let resp = crate::parse(DocumentRequest::from_path(SAMPLE).model("openai/gpt-6-luna").timeout_secs(240.0))
             .await
             .expect("parse succeeds");
         assert_eq!(resp.usage.pages, 2);
@@ -616,7 +626,7 @@ mod tests {
             "properties": {"title": {"type": ["string", "null"]}},
         });
         let req = ExtractRequest::new(
-            DocumentRequest::from_path(SAMPLE).model("openai/gpt-5.6-luna").timeout_secs(240.0),
+            DocumentRequest::from_path(SAMPLE).model("openai/gpt-6-luna").timeout_secs(240.0),
             schema,
         );
         let resp = crate::extract(req).await.expect("extract succeeds");
