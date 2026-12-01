@@ -97,6 +97,17 @@
       ],
       "notes": "API data is not used for training unless the customer explicitly opts in."
     },
+    "azure_openai": {
+      "zdr": "enterprise",
+      "default_retention": "Prompts and completions are not stored in the model and not used for training. Abuse monitoring may store prompts and completions flagged by the content filters in a data store in the resource's geography, where authorized Microsoft reviewers can access flagged data. Stateful features (such as Responses API state) store data at rest in the resource's geography until the customer deletes it; PuffinParse sends store:false.",
+      "training_on_data": "no",
+      "how": "Request modified abuse monitoring through Microsoft's limited-access form; once approved, abuse-monitoring storage and human review are not performed (Microsoft says this option will stop being offered for models released on or after November 1, 2026, from a date to be announced). Processing location depends on the deployment type: regional (Standard) deployments process within the resource's geography; Data Zone deployments may process anywhere in the data zone; Global deployments may process in any geography where the model is deployed. Data stored at rest stays in the resource's geography for all three.",
+      "sources": [
+        "https://learn.microsoft.com/en-us/azure/foundry/responsible-ai/openai/data-privacy",
+        "https://learn.microsoft.com/en-us/azure/ai-foundry/openai/concepts/abuse-monitoring"
+      ],
+      "notes": "Customer prompts, completions and data are not available to OpenAI and are not used to improve OpenAI or Microsoft models. Choose a regional or Data Zone deployment if documents must be processed within one geography."
+    },
     "anthropic": {
       "zdr": "enterprise",
       "default_retention": "API inputs and outputs are deleted from the backend within 30 days. Exceptions: Files API (kept until you delete), ZDR agreements, Usage Policy enforcement (flagged content up to 2 years), and legal requirements.",

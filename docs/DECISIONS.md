@@ -533,3 +533,34 @@ view tests cover the local one. Wheels grow by the CLI's size (about 6 MB compre
 still builds the SDK alone. The website loads one more code path (review mode) that it never
 enters.
 
+
+## ADR-29: Azure OpenAI takes the deployment name as the model
+
+**Context.** Azure OpenAI serves OpenAI models from a resource the user owns. Calls are routed by
+deployment, a name the user picks (case-sensitive), not by OpenAI model id, so the registry cannot
+list the valid models. `azure` already means Azure AI Document Intelligence. Azure's v1 API accepts
+the same Responses API body as OpenAI at `{endpoint}/openai/v1/responses`, without an
+`api-version` parameter.
+
+**Decision.** A separate provider, `azure_openai` (alias `aoai`).
+- **Model string `azure_openai/<deployment-name>`.** `ModelRef` accepts any name of 1–64
+  characters from `A-Z a-z 0-9 . _ -` for providers listed in `model::DEPLOYMENT_PROVIDERS` and
+  keeps its case; every other provider is still lowercased and checked against the registry. The
+  registry holds one placeholder model, `<deployment>`, so the provider appears in listings, docs
+  and the price table; calling the placeholder is an `input` error.
+- **One implementation of the call.** The request body, document part, structured-output schema
+  and response parsing are the `openai` provider's, made shareable (`openai::respond_at`) rather
+  than copied; only the URL, the `api-key` header and the model name differ. OpenAI's behaviour is
+  unchanged.
+- **Pricing from an optional base model.** `AZURE_OPENAI_MODEL` (all calls and estimates) or
+  `provider_options.base_model` (one call) names the OpenAI model a deployment runs; when it is in
+  the OpenAI per-token table the call is priced at OpenAI's list price, otherwise the cost is
+  unknown and `eval run` refuses the model (a spending cap cannot bound an unpriced model). The
+  same base model decides `temperature` versus `reasoning`; without it neither is sent.
+
+**Consequences.** Deployment names are not known in advance, so `puffinparse models` can neither
+list nor check them: a wrong name fails at Azure with `DeploymentNotFound`. Costs are
+OpenAI list prices, which can differ from Azure's rates by deployment type and region; a
+`set_pricing` entry is used for estimates and for calls with no known base model, while a call with
+a known base model is still costed from its token usage. `eval run` refuses an unpriced deployment,
+since a spending cap cannot bound it. PDF input depends on what the deployment supports.
