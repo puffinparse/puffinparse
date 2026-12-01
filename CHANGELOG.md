@@ -18,7 +18,8 @@ Python package `puffinparse` share a single version. Entries before the rename s
   OpenAI provider's, shared rather than copied. Set `AZURE_OPENAI_MODEL` (or
   `provider_options.base_model`) to the OpenAI model a deployment runs to price it at OpenAI's
   per-token list price; without it the cost is unknown and `eval run` asks for a spending cap.
-  Docs-only: not yet run against a live resource. See ADR-29.
+  Live-verified against a GlobalStandard deployment (parse of a PDF and extraction from an image).
+  See ADR-29.
 - Find the best model for your own documents: `puffinparse eval` (`scan`, `recommend`, `run`,
   `analyze`, `review`, `view`, `anonymize`) and ten matching MCP tools with a `find_best_model`
   prompt that walks a coding agent through it. `recommend` shortlists models from the newest

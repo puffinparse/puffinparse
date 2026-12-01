@@ -27,7 +27,7 @@ Two things make switching real rather than aspirational. **Modes**: every call n
 
 | | |
 |---|---|
-| **Providers (v0.1)** | 21 providers · 80 models · 3 modes. **Live-verified** against the real APIs: [Reducto](https://reducto.ai), [Extend](https://extend.ai), [LlamaParse](https://cloud.llamaindex.ai). **Verified locally**: the self-hosted Tesseract and Docling. **Docs-only** (implemented from the provider's API documentation and tested against fixture payloads, not yet run live): Mistral, Azure, Textract, Gemini, OpenAI, Azure OpenAI, Anthropic, Mathpix, Datalab, Unstructured, Upstage, Landing AI, Google Document AI, OpenDocRouter and the self-hosted PaddleOCR and vLLM presets ([help verify them](https://github.com/ajinkyashejul/puffinparse/issues/10)). [Full table](#model-names) |
+| **Providers (v0.1)** | 21 providers · 80 models · 3 modes. **Live-verified** against the real APIs: [Reducto](https://reducto.ai), [Extend](https://extend.ai), [LlamaParse](https://cloud.llamaindex.ai), Azure OpenAI. **Verified locally**: the self-hosted Tesseract and Docling. **Docs-only** (implemented from the provider's API documentation and tested against fixture payloads, not yet run live): Mistral, Azure, Textract, Gemini, OpenAI, Anthropic, Mathpix, Datalab, Unstructured, Upstage, Landing AI, Google Document AI, OpenDocRouter and the self-hosted PaddleOCR and vLLM presets ([help verify them](https://github.com/ajinkyashejul/puffinparse/issues/10)). [Full table](#model-names) |
 | **Modes** | `parse` (markdown + blocks), `ocr` (plain text + boxes), `extract` (JSON from a schema) |
 | **Core** | Rust (`puffinparse-core`): `reqwest` + `tokio`, no vendor SDKs, `#![forbid(unsafe_code)]` |
 | **SDKs** | Python 3.9+ (sync + async, fully typed) and Node.js / TypeScript ([`js/`](https://github.com/ajinkyashejul/puffinparse/blob/main/js/README.md)), both on the same Rust core |
@@ -313,7 +313,7 @@ page per provider.
 | `openai/gpt-6-astra` | parse, ocr, extract | $0.05 · $0.05 · $0.05 | OpenAI Responses API, gpt-6-astra (most capable, most expensive) |
 | `openai/gpt-6-luna` | parse, ocr, extract | $0.0005 · $0.0005 · $0.0005 | OpenAI Responses API, gpt-6-luna (cheapest GPT-6, image and PDF input) |
 
-**Azure OpenAI** · `AZURE_OPENAI_API_KEY` + `AZURE_OPENAI_ENDPOINT` · docs-only — The OpenAI provider's Responses API call against your own Azure OpenAI resource (`/openai/v1/responses`). The model part is **your deployment name**, case kept: `azure_openai/<deployment-name>`. A deployment name does not reveal its model, so set `AZURE_OPENAI_MODEL` (or `provider_options.base_model`) to the OpenAI model it runs to get OpenAI's per-token list price; otherwise the cost is unknown. [Details](https://github.com/ajinkyashejul/puffinparse/blob/main/docs/providers/azure-openai.md).
+**Azure OpenAI** · `AZURE_OPENAI_API_KEY` + `AZURE_OPENAI_ENDPOINT` · live-verified — The OpenAI provider's Responses API call against your own Azure OpenAI resource (`/openai/v1/responses`). The model part is **your deployment name**, case kept: `azure_openai/<deployment-name>`. A deployment name does not reveal its model, so set `AZURE_OPENAI_MODEL` (or `provider_options.base_model`) to the OpenAI model it runs to get OpenAI's per-token list price; otherwise the cost is unknown. [Details](https://github.com/ajinkyashejul/puffinparse/blob/main/docs/providers/azure-openai.md).
 
 | Model | Modes | List price / page (parse · ocr · extract) | Notes |
 |---|---|---|---|
