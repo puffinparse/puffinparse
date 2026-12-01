@@ -550,8 +550,11 @@ destroyed the values a user most needs extracted correctly, and the run still ha
   emails). Names are replaced word by word, so variants of one name agree.
 - Digital PDFs are edited with MuPDF's `mutool`, run as a separate program like poppler and
   Tesseract: a redaction removes the original characters and the fake is written at the same
-  baseline in the closest standard font. A document with any page lacking a text layer goes through
-  the OCR route and is flattened to pixels, so no page is left unedited.
+  baseline in the closest standard font. A document goes through the OCR route instead, and is
+  flattened to pixels, when its text layer cannot be trusted to show what the page shows: any page
+  without a text layer, with invisible text (an OCR layer over a scan), with an image covering more
+  than 30% of it, turned (`/Rotate`) or with text that does not run left to right, or a document
+  with optional layers. When in doubt, the OCR route.
 - Every inserted fake is written as a benchmark `present` rule in `<copy>.answers.json`; `eval
   analyze` scores each model against it with the benchmark's rule checker (`known_answers`).
 - Detection stays local: patterns plus the user's typed terms (a terms file can give names per
@@ -560,9 +563,38 @@ destroyed the values a user most needs extracted correctly, and the run still ha
   folder, and no tool result contains a real value.
 - Redact mode remains for users who want image-only copies or have no MuPDF.
 
-**Consequences.** Replace mode needs `mutool` installed. Fakes are written in standard fonts, so a
-copy can differ slightly in look from the original; the text and layout a parser sees are kept.
-MuPDF's own reading order places the fakes at the end of each page's text (poppler and layout-based
-parsers read them in place); inserting them at the original's position in the content stream is a
-later improvement.
+- Every copy is checked before it is kept (fail closed). Each real value replaced in it and each
+  term given for it (single name words of people and households where written Capitalised or ALL
+  CAPS; firms, addresses and other terms whole and as pairs of adjacent distinctive words) is
+  searched for on word boundaries in the copy's text layer over an area far larger than the page,
+  MuPDF's text extraction, Tesseract OCR of every rendered page, and every string and metadata
+  stream of the decompressed file. A text-route copy that fails is redone through the OCR route
+  (the value was in an image, say); a copy that still fails is deleted with its answer key, and
+  the document is reported as skipped with the channel that failed, never the value. Passing
+  copies are reported `verified`.
+- The text-route edit also removes text outside each page's crop box, every annotation, and the
+  document's Info, XMP, outlines, names (attachments, JavaScript), forms, structure tree and other
+  catalog extras; documents with nothing to replace go through the same pass.
+- Copies are named `doc-0001.pdf`, `doc-0002.pdf`, ...; the original-to-neutral table is in the
+  private state folder (0700, files 0600) and `--update` keeps each document's id. Reports and tool
+  results name only the neutral ids.
+- Fakes are injective (no fake word or value is handed to two real ones), never one of the run's
+  real name words, never equal to the value (non-ASCII letters and digits become ASCII ones; when
+  no different fake can be made the document fails), and a first name alone keeps the first-name
+  fake of the full name. The fakes handed out are saved for `--update`. Answer keys hold only
+  distinctive fakes (names of four characters or two words, never a real value, never a word that
+  is also on the page) and are scored on word boundaries.
+
+**Consequences.** Replace mode needs `mutool`, poppler (`pdftotext`, `pdftoppm`) and Tesseract
+installed: the check renders and OCRs every copy, which roughly doubles the local work per
+document. Fakes are written in standard fonts, so a copy can differ slightly in look from the
+original; the text and layout a parser sees are kept. MuPDF's own reading order places the fakes at
+the end of each page's text (poppler and layout-based parsers read them in place); inserting them
+at the original's position in the content stream is a later improvement. Known limits: the OCR
+channel can misread text (so a value in an image can pass unseen) and cannot read text in a script
+Tesseract has no model for, which is why the agent's review of a few copies stays part of the
+workflow; fakes overflow when an email address is much shorter than any fake; a single common
+word of a firm or address alone is not checked (it would fail most documents); capitalised
+ordinary words equal to a name part ("Price" of "Jane Price") are replaced too; more documents take
+the OCR route than before, losing their text layer.
 
