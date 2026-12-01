@@ -555,6 +555,23 @@ mod tests {
         assert!((resp.usage.provider_cost_usd.unwrap() - 0.02016).abs() < 1e-9);
     }
 
+    /// A redacted live response (claude-sonnet-5-5, auto tool choice, two-page synthetic PDF).
+    const LIVE_FIXTURE: &str = include_str!("../../tests/fixtures/anthropic_parse_live.json");
+
+    #[test]
+    fn normalizes_a_live_response() {
+        let raw: Value = serde_json::from_str(LIVE_FIXTURE).unwrap();
+        let data = tool_input(&raw, PARSE_TOOL).unwrap();
+        let call = Completion::new(raw, data);
+        assert_eq!((call.input_tokens, call.output_tokens), (4005, 549));
+        let cost = provider_cost("claude-sonnet-5-5", call.input_tokens, call.output_tokens).unwrap();
+        let resp = vlm::parse_response(NAME, PRICES, &pdf_request(), "claude-sonnet-5-5", call);
+        assert_eq!(resp.usage.pages, 2);
+        assert!(resp.pages[0].markdown.contains("A Short History of the Harbor"), "{}", resp.pages[0].markdown);
+        // 4005 * $2/1M + 549 * $10/1M
+        assert!((cost - 0.0135).abs() < 1e-9, "{cost}");
+    }
+
     #[test]
     fn haiku_5_5_long_prompt_tier() {
         // Up to 100k prompt tokens: $0.10 / $0.50; above: $0.50 / $2.50 for the whole call.

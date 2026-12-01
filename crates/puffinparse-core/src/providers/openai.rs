@@ -405,6 +405,22 @@ mod tests {
         v
     }
 
+    /// A redacted live response (gpt-6-luna, two-page synthetic PDF): reasoning item, then message.
+    const LIVE_FIXTURE: &str = include_str!("../../tests/fixtures/openai_responses_parse_live.json");
+
+    #[test]
+    fn normalizes_a_live_response() {
+        let raw: Value = serde_json::from_str(LIVE_FIXTURE).unwrap();
+        let text = output_text(&raw).unwrap();
+        let data: Value = serde_json::from_str(&text).unwrap();
+        let resp = normalize_parse(&data, OutputFormat::Markdown, "gpt-6-luna");
+        assert_eq!(resp.usage.pages, 2);
+        assert!(resp.pages[0].markdown.contains("A Short History of the Harbor"), "{}", resp.pages[0].markdown);
+        // 6275 * $0.10/1M + 412 * $0.50/1M
+        let cost = provider_cost("gpt-6-luna", 6275, 412).unwrap();
+        assert!((cost - 0.0008335).abs() < 1e-9, "{cost}");
+    }
+
     #[test]
     fn normalizes_parse_fixture() {
         let raw: Value = serde_json::from_str(PARSE_FIXTURE).unwrap();

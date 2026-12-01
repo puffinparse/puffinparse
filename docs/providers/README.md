@@ -6,7 +6,7 @@ mapped onto the unified response types (`ParseResponse`, `TextResponse`, `Extrac
 
 Verification differs by provider, and the **Status** column says which applies:
 
-* **live-verified** (Reducto, Extend, LlamaParse, Azure OpenAI): the `#[ignore]`d live tests pass against the real
+* **live-verified** (Reducto, Extend, LlamaParse, OpenAI, Azure OpenAI, Anthropic, Gemini): the `#[ignore]`d live tests pass against the real
   API with a key, and the fixtures include redacted live responses.
 * **verified locally** (Tesseract, Docling): self-hosted engines; the live tests pass against a local
   install and the fixtures are real output from it.
@@ -23,10 +23,10 @@ Verification differs by provider, and the **Status** column says which applies:
 | Mistral | [`mistral.md`](mistral.md) | `providers/mistral.rs` | `MISTRAL_API_KEY` | `ocr-latest` *(default)*, `ocr-4-1`, `ocr-2512` | docs-only |
 | Azure AI Document Intelligence | [`azure.md`](azure.md) | `providers/azure.rs` | `AZURE_DOCUMENT_INTELLIGENCE_KEY` + `AZURE_DOCUMENT_INTELLIGENCE_ENDPOINT` | `read` *(ocr default)*, `layout` *(parse default)*, `invoice` *(extract default)*, `receipt`, `id_document`, `tax_us_w2`, `custom` | docs-only |
 | AWS Textract | [`textract.md`](textract.md) | `providers/textract.rs` | `AWS_ACCESS_KEY_ID` + `AWS_SECRET_ACCESS_KEY` (+ `AWS_SESSION_TOKEN`, `AWS_REGION`) | `detect-text` *(ocr default)*, `layout`, `queries` *(extract default)*, `forms` | docs-only |
-| Google Gemini | [`gemini.md`](gemini.md) | `providers/gemini.rs` | `GEMINI_API_KEY` | `4-hydrogen` *(default)*, `4-hydrogen-low`, `4-neon`, `3.8-flash`, `3.8-flash-low`, `3.6-flash`, `3.5-flash-lite`, `3-flash-preview`, `2.5-flash-lite`; deprecated and routed by Google: `2.5-flash`, `2.5-pro`, `3.5-flash` | docs-only |
-| OpenAI | [`openai.md`](openai.md) | `providers/openai.rs` | `OPENAI_API_KEY` | `gpt-6-luna` *(default)*, `gpt-6.1-terra`, `gpt-6.2-sol`, `gpt-6.2-astra`, `gpt-6-astra`, `gpt-5.6-luna`, `gpt-5.6-terra`, `gpt-5.6-sol` | docs-only |
+| Google Gemini | [`gemini.md`](gemini.md) | `providers/gemini.rs` | `GEMINI_API_KEY` | `4-hydrogen` *(default)*, `4-hydrogen-low`, `4-neon`, `3.8-flash`, `3.8-flash-low`, `3.6-flash`, `3.5-flash-lite`, `3-flash-preview`, `2.5-flash-lite`; deprecated and routed by Google: `2.5-flash`, `2.5-pro`, `3.5-flash` | live-verified |
+| OpenAI | [`openai.md`](openai.md) | `providers/openai.rs` | `OPENAI_API_KEY` | `gpt-6-luna` *(default)*, `gpt-6.1-terra`, `gpt-6.2-sol`, `gpt-6.2-astra`, `gpt-6-astra`, `gpt-5.6-luna`, `gpt-5.6-terra`, `gpt-5.6-sol` | live-verified |
 | Azure OpenAI | [`azure-openai.md`](azure-openai.md) | `providers/azure_openai.rs` | `AZURE_OPENAI_API_KEY` + `AZURE_OPENAI_ENDPOINT` (+ optional `AZURE_OPENAI_MODEL` for pricing) | your deployment name: `azure_openai/<deployment-name>` | live-verified |
-| Anthropic | [`anthropic.md`](anthropic.md) | `providers/anthropic.rs` | `ANTHROPIC_API_KEY` | `claude-sonnet-5-5` *(default)*, `claude-sonnet-5`, `claude-haiku-4-5`, `claude-opus-5`, `claude-opus-5-5`, `claude-haiku-5-5`, `claude-fable-5-2` | docs-only |
+| Anthropic | [`anthropic.md`](anthropic.md) | `providers/anthropic.rs` | `ANTHROPIC_API_KEY` | `claude-sonnet-5-5` *(default)*, `claude-sonnet-5`, `claude-haiku-4-5`, `claude-opus-5`, `claude-opus-5-5`, `claude-haiku-5-5`, `claude-fable-5-2` | live-verified |
 | Mathpix | [`mathpix.md`](mathpix.md) | `providers/mathpix.rs` | `MATHPIX_APP_ID` + `MATHPIX_APP_KEY` | `pdf` *(default)*, `text` | docs-only |
 | Datalab (Marker) | [`datalab.md`](datalab.md) | `providers/datalab.rs` | `DATALAB_API_KEY` | `lite`, `fast`, `balanced` *(default)*, `accurate` | docs-only |
 | Unstructured | [`unstructured.md`](unstructured.md) | `providers/unstructured.rs` | `UNSTRUCTURED_API_KEY` | `hi_res` *(default)*, `fast`, `auto` | docs-only |
