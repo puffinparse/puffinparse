@@ -150,7 +150,7 @@ fn merge_result(mut downloaded: Value, polled: &Value) -> Value {
 /// Multipart text fields for the convert call.
 fn form_fields(request: &DocumentRequest, model: &str) -> Result<Vec<(String, String)>> {
     let mode = match model {
-        "fast" | "balanced" | "accurate" => model,
+        "lite" | "fast" | "balanced" | "accurate" => model,
         other => return Err(Error::unsupported_model(format!("datalab: unknown mode '{other}'"))),
     };
     let mut fields: Vec<(String, String)> = vec![
@@ -585,6 +585,15 @@ mod tests {
         assert_eq!(f.iter().filter(|(k, _)| k == "output_format").count(), 1);
         assert_eq!(get("word_bboxes"), Some("true"));
         assert!(form_fields(&req, "marker").is_err());
+    }
+
+    #[test]
+    fn lite_mode_uses_the_same_request_shape() {
+        let f = form_fields(&DocumentRequest::from_url("https://x/y.pdf"), "lite").unwrap();
+        let get = |k: &str| f.iter().find(|(key, _)| key == k).map(|(_, v)| v.as_str());
+        assert_eq!(get("mode"), Some("lite"));
+        assert_eq!(get("output_format"), Some("json,markdown"));
+        assert_eq!(get("paginate"), Some("true"));
     }
 
     #[test]

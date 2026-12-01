@@ -15,9 +15,9 @@
 | Provider name | `unstructured` |
 | Base URL | `https://api.unstructuredapp.io` (override: `base_url` on the request, or `UNSTRUCTURED_BASE_URL`). **Business accounts get their own URL** at sign-up and must use it |
 | API key | `UNSTRUCTURED_API_KEY` (or `api_key` on the request) — sent as the `unstructured-api-key` header |
-| Docs | <https://docs.unstructured.io/api-reference/partition/overview> |
+| Docs | <https://docs.unstructured.io/api-reference/legacy-api/partition/overview> |
 | API version | Path-versioned: `POST /general/v0/general`. The deployed spec reports its own build (`1.5.99` when read) |
-| Checked against | **not live-verified** (see banner) — documentation read 2026-09-11 |
+| Checked against | **not live-verified** (see banner) — documentation read 2026-09-11, prices and parameters re-checked 2026-12-01 |
 | Implementation | `crates/puffinparse-core/src/providers/unstructured.rs` |
 
 The Partition Endpoint is the only synchronous, single-file API Unstructured offers, and it is the
@@ -29,16 +29,17 @@ that does not fit a one-document-in / one-document-out call.
 
 | Model | Provider parameter | Modes | List price (`pricing.json`) |
 |---|---|---|---|
-| `unstructured/hi_res` *(default)* | `strategy=hi_res` | `parse`, `ocr` (derived) | $0.015 / page |
-| `unstructured/fast` | `strategy=fast` | `parse`, `ocr` (derived) | $0.015 / page |
-| `unstructured/auto` | `strategy=auto` | `parse`, `ocr` (derived) | $0.015 / page |
+| `unstructured/hi_res` *(default)* | `strategy=hi_res` | `parse`, `ocr` (derived) | $0.020 / page |
+| `unstructured/fast` | `strategy=fast` | `parse`, `ocr` (derived) | $0.002 / page |
+| `unstructured/auto` | `strategy=auto` | `parse`, `ocr` (derived) | $0.015 / page (estimate) |
 
-Pricing is **flat per page for every strategy**: <https://unstructured.io/pricing> lists
-Pay-As-You-Go at **$0.015 per page** with the first 10 000 pages free ("Let's Go"), all features
-included; Business is custom. There is no cheaper rate for `fast` — the saving is latency, not
-money.
+Pricing is **per strategy** (<https://unstructured.io/pricing>, checked 2026-12-01): Pay-As-You-Go
+`hi_res` is **$0.020 per page** and `fast` **$0.002 per page**; Business is custom. `auto` routes
+each page to `fast`, `hi_res` or `vlm` and is billed by what each page ran, so its $0.015 is an
+estimate between those rates, not a list price.
 
-What the strategies do (<https://docs.unstructured.io/concepts/partitioning>):
+What the strategies do (<https://docs.unstructured.io/concepts/partitioning>; the endpoint accepts
+`auto` (its default), `vlm`, `hi_res`, `fast` and `ocr_only`):
 
 * `hi_res` — layout model + OCR; the only strategy that reliably produces `coordinates`,
   `text_as_html` for tables and `detection_class_prob`. Default here for that reason.
@@ -46,7 +47,7 @@ What the strategies do (<https://docs.unstructured.io/concepts/partitioning>):
   scans, and it is **rejected for image files**.
 * `auto` — routes each page to fast / hi_res / VLM at runtime.
 
-`ocr_only`, `od_only` and `vlm` are also accepted by the endpoint but are not exposed as models;
+`ocr_only` and `vlm` are also accepted by the endpoint but are not exposed as models;
 reach them with `provider_options={"strategy": "vlm", "vlm_model_provider": …, "vlm_model": …}`
 (which overrides the model's strategy — see §3).
 
@@ -155,7 +156,12 @@ billed number.
 
 * **This endpoint is officially "legacy".** Unstructured recommends the Pipelines / Workflow API for
   production (`/api/v1/jobs`, "latest and highest-performing models"). The Partition Endpoint is
-  single-file, synchronous, and the only thing that fits PuffinParse's one-call contract today.
+  single-file, synchronous, and the only thing that fits PuffinParse's one-call contract today. No
+  sunset date has been announced (checked 2026-12-01). Unstructured's newer Transform API, with its
+  `balanced` and `best` settings, is not supported by PuffinParse yet.
+* **`hi_res_model_name` and `pdf_infer_table_structure` are deprecated.** Table inference is now on
+  by default; turn it off per file type with `skip_infer_table_types`
+  (<https://docs.unstructured.io/api-reference/legacy-api/partition/api-parameters>).
 * **`coordinates` is off by default.** Without `coordinates=true` every element comes back without
   geometry, silently. PuffinParse always sends it.
 * **The file field is `files`, not `file`.** A `file` part is ignored and the request fails
@@ -196,9 +202,9 @@ puffinparse.parse("scan.pdf", model="unstructured/hi_res",
               provider_options={"strategy": "vlm", "vlm_model_provider": "openai",
                                 "vlm_model": "gpt-4o"})
 
-# 2. Pick the hi_res layout model and keep table inference on for every file type.
+# 2. Infer tables everywhere except in spreadsheets and Word files (an empty list infers every type).
 puffinparse.parse("report.pdf", model="unstructured/hi_res",
-              provider_options={"hi_res_model_name": "yolox", "pdf_infer_table_structure": True})
+              provider_options={"skip_infer_table_types": ["xlsx", "docx"]})
 
 # 3. Multi-language OCR (array values become repeated form fields).
 puffinparse.parse("contract.pdf", model="unstructured/hi_res",
@@ -220,7 +226,7 @@ puffinparse.parse("minutes.docx", model="unstructured/fast",
 
 ## 8. Links
 
-* Partition Endpoint overview: <https://docs.unstructured.io/api-reference/partition/overview>
+* Partition Endpoint overview: <https://docs.unstructured.io/api-reference/legacy-api/partition/overview>
 * Live OpenAPI spec: <https://api.unstructuredapp.io/general/openapi.json> ·
   Swagger UI: <https://api.unstructuredapp.io/general/docs>
 * Document elements and metadata: <https://docs.unstructured.io/concepts/document-elements>

@@ -41,7 +41,9 @@ const SYSTEM_PROMPT: &str =
 
 /// Models that accept `output_config.effort` (Claude 4.6 and later, and Haiku 5.5). Older ones reject it.
 const EFFORT_MODELS: &[&str] = &[
+    "claude-fable-5-2",
     "claude-fable-5-1",
+    "claude-fable-5",
     "claude-opus-5-5",
     "claude-opus-5",
     "claude-opus-4-8",
@@ -54,17 +56,26 @@ const EFFORT_MODELS: &[&str] = &[
 ];
 /// Models that reject a forced `tool_choice` (`any` / `tool`) with a 400. They get
 /// `tool_choice: auto`, a strict tool, and an instruction to call it; the answer is read the same way.
-/// Source: <https://platform.claude.com/docs/en/models/opus-5-5/overview> (checked 2026-10-08).
-const AUTO_TOOL_MODELS: &[&str] = &["claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5-1", "claude-mythos-5-1"];
+/// Source: <https://platform.claude.com/docs/en/models/overview> (checked 2026-12-01).
+const AUTO_TOOL_MODELS: &[&str] = &[
+    "claude-opus-5-5",
+    "claude-sonnet-5-5",
+    "claude-fable-5-2",
+    "claude-fable-5-1",
+    "claude-mythos-5-2",
+    "claude-mythos-5-1",
+];
 /// Models that still accept sampling parameters. Claude 4.6+ removed `temperature` (400 if sent).
+/// `claude-sonnet-4-5` was retired on 2026-11-30; it stays listed so an override still gets the
+/// right body if the API answers for it.
 const TEMPERATURE_MODELS: &[&str] = &["claude-haiku-4-5", "claude-sonnet-4-5", "claude-opus-4-5"];
 
 /// List price in USD per **1M** tokens, `(model, input, output)`.
 /// Source: <https://platform.claude.com/docs/en/about-claude/pricing> (standard tier, no caching).
-/// Opus 5.5 and Haiku 5.5 checked 2026-10-08 on their model pages
-/// (<https://platform.claude.com/docs/en/models/opus-5-5/overview>, `.../haiku-5-5/overview>`).
-pub const PRICES_UPDATED: &str = "2026-10-08";
+/// Checked 2026-12-01 against that page and <https://platform.claude.com/docs/en/models/overview>.
+pub const PRICES_UPDATED: &str = "2026-12-01";
 const PRICES: &[(&str, f64, f64)] = &[
+    ("claude-fable-5-2", 8.00, 40.00),
     ("claude-fable-5-1", 10.00, 50.00),
     ("claude-fable-5", 10.00, 50.00),
     ("claude-opus-5-5", 4.00, 20.00),
@@ -503,6 +514,21 @@ mod tests {
     }
 
     #[test]
+    fn newest_models_use_auto_tool_choice_and_effort() {
+        let req = pdf_request();
+        for model in ["claude-sonnet-5-5", "claude-fable-5-2", "claude-mythos-5-2"] {
+            let tool = tool_definition(PARSE_TOOL, "desc", pages_schema());
+            let body = build_body(&req, model, json!({}), "p", PARSE_TOOL, tool).unwrap();
+            assert_eq!(body["tool_choice"], json!({"type": "auto"}), "{model} rejects a forced tool_choice");
+            assert!(body.get("temperature").is_none(), "{model}");
+        }
+        assert!(supports_effort("claude-fable-5-2") && supports_effort("claude-fable-5"));
+        let tool = tool_definition(PARSE_TOOL, "desc", pages_schema());
+        let body = build_body(&req, "claude-fable-5-2", json!({}), "p", PARSE_TOOL, tool).unwrap();
+        assert_eq!(body["output_config"]["effort"], "low");
+    }
+
+    #[test]
     fn haiku_5_5_body_has_effort_and_no_sampling() {
         let req = pdf_request();
         let tool = tool_definition(PARSE_TOOL, "desc", pages_schema());
@@ -684,8 +710,10 @@ mod tests {
         assert_eq!(round(per_page_estimate("claude-opus-5").unwrap()), 0.025);
         assert_eq!(round(per_page_estimate("claude-opus-5-5").unwrap()), 0.02);
         assert_eq!(round(per_page_estimate("claude-haiku-5-5").unwrap()), 0.0005);
+        assert_eq!(round(per_page_estimate("claude-sonnet-5-5").unwrap()), 0.01);
+        assert_eq!(round(per_page_estimate("claude-fable-5-2").unwrap()), 0.04);
         assert!(per_page_estimate("claude-unknown").is_none());
-        assert_eq!(PRICES_UPDATED, "2026-10-08");
+        assert_eq!(PRICES_UPDATED, "2026-12-01");
     }
 
     const SAMPLE: &str =

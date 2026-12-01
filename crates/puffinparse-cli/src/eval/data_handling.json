@@ -81,11 +81,11 @@
       "training_on_data": "no",
       "how": "In the Gemini Developer API you approach zero retention by avoiding features: set store=false on the Interactions API, skip Grounding, skip SessionResumptionConfig and explicit caching. Abuse logging cannot be turned off there. For 'guaranteed zero data retention' Google points you to Vertex AI (Gemini Enterprise Agent Platform), which has self-serve ZDR controls.",
       "sources": [
-        "https://ai.google.dev/gemini-api/docs/zdr",
-        "https://ai.google.dev/gemini-api/docs/usage-policies",
-        "https://ai.google.dev/gemini-api/terms"
+        "https://aistudio.google.com/docs/zdr",
+        "https://aistudio.google.com/docs/usage-policies",
+        "https://aistudio.google.com/docs/terms"
       ],
-      "notes": "'No training' applies to Paid Services only (a Cloud project with active billing). Unpaid-tier content may be used to improve products and may be read by human reviewers. ZDR is 'no' for ai.google.dev; it is available on Vertex AI, which was not researched in depth."
+      "notes": "'No training' applies to Paid Services only (a Cloud project with active billing). Unpaid-tier content may be used to improve products and may be read by human reviewers. ZDR is 'no' for the Gemini Developer API (aistudio.google.com); it is available on Vertex AI, which was not researched in depth."
     },
     "openai": {
       "zdr": "enterprise",
@@ -101,7 +101,7 @@
       "zdr": "enterprise",
       "default_retention": "API inputs and outputs are deleted from the backend within 30 days. Exceptions: Files API (kept until you delete), ZDR agreements, Usage Policy enforcement (flagged content up to 2 years), and legal requirements.",
       "training_on_data": "no",
-      "how": "Per-organization ZDR arrangement through the Anthropic sales team or account rep. Covers the Messages and Token Counting APIs for eligible features. Excluded: code execution and some other features, plus Covered Models (Claude Fable 5/5.1 and Mythos 5/5.1), which require 30-day retention unless Anthropic expressly authorizes otherwise.",
+      "how": "Per-organization ZDR arrangement through the Anthropic sales team or account rep. Covers the Messages and Token Counting APIs for eligible features. Excluded: code execution and some other features, plus Covered Models (Claude Fable 5/5.1/5.2 and Mythos 5/5.1), which require 30-day retention unless Anthropic expressly authorizes otherwise.",
       "sources": [
         "https://platform.claude.com/docs/en/manage-claude/api-and-data-retention",
         "https://privacy.claude.com/en/articles/7996866-how-long-do-you-store-my-organization-s-data"
