@@ -14,7 +14,7 @@
 //!
 //! - `infinity-parser2-flash` (`infly/Infinity-Parser2-Flash`): the `doc2json` prompt of the
 //!   `infinity_parser2` package; boxes are on a 0–1000 grid; tables HTML, formulas LaTeX.
-//! - `dots.mocr` (`rednote-hilab/dots.mocr`): the `prompt_layout_all_en` prompt of the `dots_mocr`
+//! - `dots.mocr` (`dots-studio/dots.mocr`, formerly `rednote-hilab/dots.mocr`): the `prompt_layout_all_en` prompt of the `dots_mocr`
 //!   package; boxes are pixels of the image after the server's `smart_resize` (factor 28,
 //!   3136–11 289 600 pixels), mapped back the way `dots_mocr.utils.layout_utils.post_process_cells`
 //!   does; tables HTML, formulas LaTeX, pictures carry no text.
@@ -92,7 +92,7 @@ const INFINITY_DOC2JSON: &str = r#"
 - Final output must be a single JSON object.
 "#;
 
-/// `prompt_layout_all_en`, verbatim from `dots_mocr/utils/prompts.py` (rednote-hilab/dots.mocr, read 2026-10-08).
+/// `prompt_layout_all_en`, verbatim from `dots_mocr/utils/prompts.py` (dots.mocr, then at rednote-hilab/dots.mocr, read 2026-10-08).
 const DOTS_LAYOUT_ALL_EN: &str = r#"Please output the layout information from the PDF image, including each layout element's bbox, its category, and the corresponding text content within the bbox.
 
 1. Bbox format: [x1, y1, x2, y2]
@@ -127,7 +127,7 @@ const PRESETS: &[Preset] = &[
     },
     Preset {
         model: "dots.mocr",
-        // `vllm serve rednote-hilab/dots.mocr ... --served-model-name model` in the model card.
+        // `vllm serve dots-studio/dots.mocr ... --served-model-name model` in the model card.
         served_model: "model",
         family: Family::Dots,
         prompt: DOTS_LAYOUT_ALL_EN,

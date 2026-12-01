@@ -205,7 +205,6 @@ fn api_model(model: &str) -> Result<&'static str> {
     match model {
         "ocr-latest" => Ok("mistral-ocr-latest"),
         "ocr-4-1" => Ok("mistral-ocr-4-1"),
-        "ocr-4-0" => Ok("mistral-ocr-4-0"),
         "ocr-2512" => Ok("mistral-ocr-2512"),
         other => Err(Error::unsupported_model(format!("mistral: unknown model '{other}'"))),
     }

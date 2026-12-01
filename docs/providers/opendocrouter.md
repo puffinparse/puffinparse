@@ -18,7 +18,7 @@
 | API key | `OPEN_DOC_ROUTER_API_KEY` (the name OpenDocRouter's own SDKs read; or `api_key` on the request) — sent as `Authorization: Bearer <key>` |
 | Docs | <https://www.opendocrouter.ai/docs>, API reference <https://www.opendocrouter.ai/v1/reference> |
 | API version | Path-versioned (`/v1`). Each response names the model's recipe version (`model_version`) and the price list it was billed on (`price_version`) |
-| Checked against | **not live-verified** (see banner) — documentation and OpenAPI spec read 2026-10-08 |
+| Checked against | **not live-verified** (see banner) — documentation and OpenAPI spec read 2026-10-08; model list re-read 2026-12-01 |
 | Implementation | `crates/puffinparse-core/src/providers/opendocrouter.rs` |
 
 OpenDocRouter is LlamaIndex's hosted router for document parsing: one endpoint, `POST /v1/parse`,
@@ -47,9 +47,17 @@ allow-lists accept `opendocrouter/*` and narrower prefixes such as `opendocroute
 | `opendocrouter/xingchen-agi/teleocr` | `parse`, `ocr` (derived) | $0.25 / $0.25 / $1.22 | $0.002702 / page |
 | `opendocrouter/rednote-hilab/dots.mocr` | `parse`, `ocr` (derived) | $0.31 / $0.31 / $1.53 | $0.00397 / page |
 | `opendocrouter/paddlepaddle/paddleocr-vl-1.6` | `parse`, `ocr` (derived) | $0.24 / $0.24 / $1.20 | $0.002111 / page |
+| `opendocrouter/google/gemini-4-argon` | `parse`, `ocr` (derived) | $2.00 / $0.10 / $10.00 | $0.019263 / page |
+| `opendocrouter/meta/muse-spark-1.3-minimal` | `parse`, `ocr` (derived) | $1.25 / $0.15 / $4.25 | $0.009557 / page |
+| `opendocrouter/meta/muse-wonder-1.0-minimal` | `parse`, `ocr` (derived) | $4.00 / $0.20 / $20.00 | $0.039405 / page |
+| `opendocrouter/mistral/mistral-ocr-4-1` | `parse`, `ocr` (derived) | $0 / $0 / $0.80 | $0.003998 / page |
+| `opendocrouter/mistral/mistral-ocr-4-1-annotations` | `parse`, `ocr` (derived) | $0 / $0 / $1.00 | $0.004997 / page |
+| `opendocrouter/llamaindex/ocria-1` | `parse`, `ocr` (derived) | $0.97 / $0.97 / $4.83 | $0.013037 / page |
+| `opendocrouter/lightonai/lightonocr-3-1b` | `parse`, `ocr` (derived) | $0.28 / $0.28 / $1.40 | $0.003192 / page |
+| `opendocrouter/nvidia/nemotron-3.5-parse` | `parse`, `ocr` (derived) | $0.09 / $0.09 / $0.45 | $0.000733 / page |
 
 **Pricing source.** <https://www.opendocrouter.ai/models> and `GET /v1/models`, **price version
-2026-10-06**, read 2026-10-08. OpenDocRouter bills tokens, not pages, so the per-page numbers in
+2026-10-06**, read 2026-10-08 and again 2026-12-01 (when the last eight rows were added). OpenDocRouter bills tokens, not pages, so the per-page numbers in
 `pricing.json` are the site's own *average charge per page* (`avg_charge_per_page_usd`), without the
 layout surcharge (**+$0.20 per 1M tokens** on pages whose layout comes back). They are only used when
 a response carries no charge: every response does, and PuffinParse reports the **actual**
@@ -57,7 +65,10 @@ a response carries no charge: every response does, and PuffinParse reports the *
 $25 plus a 5% fee); failed, cached and blank pages are free.
 
 The default is `google/gemini-3.8-flash-low`, the model OpenDocRouter's own quickstart uses.
-The registry lists the 11 models published on 2026-10-08; a newer one can be reached with
+The registry lists the 19 models published on 2026-12-01 (`GET /v1/models`). The hosted open
+models (Infinity-Parser2-Flash, MinerU2.5-Pro, TeleOCR, dots.mocr, PaddleOCR-VL-1.6, LightOnOCR-3-1B
+and Nemotron 3.5 Parse) report `cold_starts: true`: the first call after a quiet period can answer
+`503 model_starting`, so give them a longer `timeout_secs`. A newer model can be reached with
 `provider_options={"model": "<vendor>/<model>"}` on any registered model string (the option is
 merged into the body), though the price estimate then belongs to the registered model.
 

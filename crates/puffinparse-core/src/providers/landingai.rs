@@ -175,7 +175,7 @@ fn authorize(rb: reqwest::RequestBuilder, api_key: &str, request: &DocumentReque
 fn form_fields(request: &DocumentRequest, model: &str) -> Result<Vec<(String, String)>> {
     let wire_model = match model {
         // `dpt-2` and `dpt-2-latest` both mean "newest DPT-2 snapshot"; pin one with
-        // provider_options={"model": "dpt-2-20260410"}.
+        // provider_options={"model": "dpt-2-20260903"} (the only dated snapshot still maintained).
         "dpt-2" => "dpt-2-latest",
         other => return Err(Error::unsupported_model(format!("landingai: unknown model '{other}'"))),
     };
@@ -576,6 +576,21 @@ mod tests {
     }
 
     #[test]
+    fn null_confidence_from_dpt_2_20260903_parses_as_none() {
+        // The 2026-09-03 snapshot returns `confidence: null` in grounding entries.
+        let wire: ParseWire = serde_json::from_str(
+            r#"{"markdown":"x","chunks":[{"id":"c1","type":"text","markdown":"x"}],"splits":[],
+                "grounding":{"c1":{"box":{"left":0.1,"top":0.2,"right":0.3,"bottom":0.4},"page":0,
+                "type":"chunkText","confidence":null}},"metadata":{"version":"dpt-2-20260903"}}"#,
+        )
+        .unwrap();
+        let resp = normalize(&wire, OutputFormat::Markdown, "dpt-2");
+        let block = &resp.pages[0].blocks[0];
+        assert_eq!(block.confidence, None);
+        assert!(block.bbox.is_some());
+    }
+
+    #[test]
     fn legacy_grounding_list_and_ltrb_keys_still_parse() {
         let wire: ParseWire = serde_json::from_str(
             r#"{"markdown":"x","chunks":[{"chunk_id":"c1","chunk_type":"text","markdown":"x",
@@ -634,10 +649,10 @@ mod tests {
     #[test]
     fn form_fields_defaults_and_overrides() {
         let req = DocumentRequest::from_url("https://x/y.pdf")
-            .provider_options(json!({"model": "dpt-2-20260410", "auth_scheme": "basic", "password": "s3cret"}));
+            .provider_options(json!({"model": "dpt-2-20260903", "auth_scheme": "basic", "password": "s3cret"}));
         let f = form_fields(&req, "dpt-2").unwrap();
         let get = |k: &str| f.iter().find(|(key, _)| key == k).map(|(_, v)| v.as_str());
-        assert_eq!(get("model"), Some("dpt-2-20260410"));
+        assert_eq!(get("model"), Some("dpt-2-20260903"));
         assert_eq!(get("split"), Some("page"));
         assert_eq!(get("password"), Some("s3cret"));
         assert_eq!(get("auth_scheme"), None);

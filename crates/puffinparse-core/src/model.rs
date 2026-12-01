@@ -104,7 +104,7 @@ pub const PROVIDERS: &[ProviderInfo] = &[
             ModelInfo {
                 provider: "reducto",
                 model: "standard",
-                description: "Reducto Parse with account-default model (legacy standard)",
+                description: "Reducto Parse, legacy model (settings.model=legacy)",
                 default: true,
                 modes: PARSE_OCR,
             },
@@ -117,15 +117,22 @@ pub const PROVIDERS: &[ProviderInfo] = &[
             },
             ModelInfo {
                 provider: "reducto",
+                model: "r-1-mini",
+                description: "Reducto Parse with settings.model=r-1-mini (cheapest, $1/1k pages)",
+                default: false,
+                modes: PARSE_OCR,
+            },
+            ModelInfo {
+                provider: "reducto",
                 model: "agentic",
-                description: "Reducto Parse with agentic text+table enhancement (highest accuracy, 2x cost)",
+                description: "Reducto Parse, legacy model with agentic text+table enhancement (2x cost)",
                 default: false,
                 modes: PARSE_OCR,
             },
             ModelInfo {
                 provider: "reducto",
                 model: "extract",
-                description: "Reducto Extract: POST /extract with a JSON schema, citations on request",
+                description: "Reducto Extract: POST /extract with a JSON schema (legacy parse), citations on request",
                 default: true,
                 modes: &[Mode::Extract],
             },
@@ -187,7 +194,7 @@ pub const PROVIDERS: &[ProviderInfo] = &[
         display_name: "LlamaParse (LlamaCloud)",
         env_var: "LLAMA_API_KEY",
         base_url: "https://api.cloud.llamaindex.ai",
-        docs: "https://docs.cloud.llamaindex.ai/llamaparse",
+        docs: "https://developers.llamaindex.ai/llamaparse",
         models: &[
             ModelInfo {
                 provider: "llamaparse",
@@ -217,6 +224,13 @@ pub const PROVIDERS: &[ProviderInfo] = &[
                 default: false,
                 modes: Mode::ALL,
             },
+            ModelInfo {
+                provider: "llamaparse",
+                model: "turbo",
+                description: "LlamaExtract tier=turbo (extract only; no separate parse charge)",
+                default: false,
+                modes: &[Mode::Extract],
+            },
         ],
     },
     ProviderInfo {
@@ -229,7 +243,7 @@ pub const PROVIDERS: &[ProviderInfo] = &[
             ModelInfo {
                 provider: "mistral",
                 model: "ocr-latest",
-                description: "Mistral OCR, latest alias (mistral-ocr-latest; currently OCR 4.1)",
+                description: "Mistral OCR, latest alias (mistral-ocr-latest; currently OCR 4.1, as is mistral-ocr-4)",
                 default: true,
                 modes: Mode::ALL,
             },
@@ -237,13 +251,6 @@ pub const PROVIDERS: &[ProviderInfo] = &[
                 provider: "mistral",
                 model: "ocr-4-1",
                 description: "Mistral OCR 4.1 pinned (mistral-ocr-4-1; blocks + block confidence scores)",
-                default: false,
-                modes: Mode::ALL,
-            },
-            ModelInfo {
-                provider: "mistral",
-                model: "ocr-4-0",
-                description: "Mistral OCR 4.0 pinned (mistral-ocr-4-0; paragraph blocks, no block confidence)",
                 default: false,
                 modes: Mode::ALL,
             },
@@ -360,47 +367,33 @@ pub const PROVIDERS: &[ProviderInfo] = &[
         display_name: "Google Gemini",
         env_var: "GEMINI_API_KEY",
         base_url: "https://generativelanguage.googleapis.com",
-        docs: "https://ai.google.dev/gemini-api/docs",
+        docs: "https://aistudio.google.com/docs",
         models: &[
             ModelInfo {
                 provider: "gemini",
-                model: "2.5-flash",
-                description: "Gemini 2.5 Flash: vision-LLM transcription, the price/quality default",
+                model: "4-hydrogen",
+                description: "Gemini 4 Hydrogen: vision-LLM transcription, the default (default thinking level high, billed as output)",
                 default: true,
                 modes: Mode::ALL,
             },
             ModelInfo {
                 provider: "gemini",
-                model: "2.5-pro",
-                description: "Gemini 2.5 Pro: highest accuracy, ~4x the cost of Flash",
+                model: "4-hydrogen-low",
+                description: "Gemini 4 Hydrogen with thinkingConfig.thinkingLevel=low (cheaper, faster transcription)",
                 default: false,
                 modes: Mode::ALL,
             },
             ModelInfo {
                 provider: "gemini",
-                model: "2.5-flash-lite",
-                description: "Gemini 2.5 Flash-Lite: cheapest and fastest, clean documents",
-                default: false,
-                modes: Mode::ALL,
-            },
-            ModelInfo {
-                provider: "gemini",
-                model: "3.5-flash",
-                description: "Gemini 3.5 Flash: frontier Flash generation (GA 2026-05-19)",
-                default: false,
-                modes: Mode::ALL,
-            },
-            ModelInfo {
-                provider: "gemini",
-                model: "3.5-flash-lite",
-                description: "Gemini 3.5 Flash-Lite: low-latency 3.x tier (GA 2026-07-21)",
+                model: "4-neon",
+                description: "Gemini 4 Neon: premium tier, the most expensive Gemini",
                 default: false,
                 modes: Mode::ALL,
             },
             ModelInfo {
                 provider: "gemini",
                 model: "3.8-flash",
-                description: "Gemini 3.8 Flash: newest Flash model (GA 2026-09-02, introductory pricing)",
+                description: "Gemini 3.8 Flash (introductory pricing; doubles to $1.50/$7.50 per 1M on 2027-01-01)",
                 default: false,
                 modes: Mode::ALL,
             },
@@ -413,8 +406,50 @@ pub const PROVIDERS: &[ProviderInfo] = &[
             },
             ModelInfo {
                 provider: "gemini",
+                model: "3.6-flash",
+                description: "Gemini 3.6 Flash (introductory pricing; doubles to $1.50/$7.50 per 1M on 2027-01-01)",
+                default: false,
+                modes: Mode::ALL,
+            },
+            ModelInfo {
+                provider: "gemini",
+                model: "3.5-flash-lite",
+                description: "Gemini 3.5 Flash-Lite: low-latency 3.x tier (GA 2026-07-21)",
+                default: false,
+                modes: Mode::ALL,
+            },
+            ModelInfo {
+                provider: "gemini",
                 model: "3-flash-preview",
                 description: "Gemini 3 Flash preview (gemini-3-flash-preview; PDF and image input)",
+                default: false,
+                modes: Mode::ALL,
+            },
+            ModelInfo {
+                provider: "gemini",
+                model: "2.5-flash",
+                description: "Gemini 2.5 Flash, deprecated: Google routes it to gemini-3.5-flash-lite since 2026-12-01",
+                default: false,
+                modes: Mode::ALL,
+            },
+            ModelInfo {
+                provider: "gemini",
+                model: "2.5-pro",
+                description: "Gemini 2.5 Pro, deprecated: Google routes it to gemini-3.8-flash",
+                default: false,
+                modes: Mode::ALL,
+            },
+            ModelInfo {
+                provider: "gemini",
+                model: "3.5-flash",
+                description: "Gemini 3.5 Flash, deprecated 2026-10-08: Google routes it to gemini-3.6-flash",
+                default: false,
+                modes: Mode::ALL,
+            },
+            ModelInfo {
+                provider: "gemini",
+                model: "2.5-flash-lite",
+                description: "Gemini 2.5 Flash-Lite: cheapest; not available to new API users",
                 default: false,
                 modes: Mode::ALL,
             },
@@ -429,9 +464,44 @@ pub const PROVIDERS: &[ProviderInfo] = &[
         models: &[
             ModelInfo {
                 provider: "openai",
-                model: "gpt-5.6-luna",
-                description: "OpenAI Responses API, gpt-5.6-luna (cheapest current vision model)",
+                model: "gpt-6-luna",
+                description: "OpenAI Responses API, gpt-6-luna (cheapest GPT-6, image and PDF input)",
                 default: true,
+                modes: Mode::ALL,
+            },
+            ModelInfo {
+                provider: "openai",
+                model: "gpt-6.1-terra",
+                description: "OpenAI Responses API, gpt-6.1-terra (fast, efficient)",
+                default: false,
+                modes: Mode::ALL,
+            },
+            ModelInfo {
+                provider: "openai",
+                model: "gpt-6.2-sol",
+                description: "OpenAI Responses API, gpt-6.2-sol (everyday flagship)",
+                default: false,
+                modes: Mode::ALL,
+            },
+            ModelInfo {
+                provider: "openai",
+                model: "gpt-6.2-astra",
+                description: "OpenAI Responses API, gpt-6.2-astra (most capable GPT)",
+                default: false,
+                modes: Mode::ALL,
+            },
+            ModelInfo {
+                provider: "openai",
+                model: "gpt-6-astra",
+                description: "OpenAI Responses API, gpt-6-astra (previous GPT-6 flagship, most expensive)",
+                default: false,
+                modes: Mode::ALL,
+            },
+            ModelInfo {
+                provider: "openai",
+                model: "gpt-5.6-luna",
+                description: "OpenAI Responses API, gpt-5.6-luna (GPT-5.6 small tier)",
+                default: false,
                 modes: Mode::ALL,
             },
             ModelInfo {
@@ -445,20 +515,6 @@ pub const PROVIDERS: &[ProviderInfo] = &[
                 provider: "openai",
                 model: "gpt-5.6-sol",
                 description: "OpenAI Responses API, gpt-5.6-sol (flagship GPT-5.6)",
-                default: false,
-                modes: Mode::ALL,
-            },
-            ModelInfo {
-                provider: "openai",
-                model: "gpt-6-astra",
-                description: "OpenAI Responses API, gpt-6-astra (most capable, most expensive)",
-                default: false,
-                modes: Mode::ALL,
-            },
-            ModelInfo {
-                provider: "openai",
-                model: "gpt-6-luna",
-                description: "OpenAI Responses API, gpt-6-luna (cheapest GPT-6, image and PDF input)",
                 default: false,
                 modes: Mode::ALL,
             },
@@ -491,9 +547,16 @@ pub const PROVIDERS: &[ProviderInfo] = &[
         models: &[
             ModelInfo {
                 provider: "anthropic",
-                model: "claude-sonnet-5",
-                description: "Claude Messages API, claude-sonnet-5 (balanced vision transcription)",
+                model: "claude-sonnet-5-5",
+                description: "Claude Messages API, claude-sonnet-5-5 (balanced vision transcription; tool_choice auto)",
                 default: true,
+                modes: Mode::ALL,
+            },
+            ModelInfo {
+                provider: "anthropic",
+                model: "claude-sonnet-5",
+                description: "Claude Messages API, claude-sonnet-5 (previous Sonnet, same price as Sonnet 5.5)",
+                default: false,
                 modes: Mode::ALL,
             },
             ModelInfo {
@@ -506,7 +569,7 @@ pub const PROVIDERS: &[ProviderInfo] = &[
             ModelInfo {
                 provider: "anthropic",
                 model: "claude-opus-5",
-                description: "Claude Messages API, claude-opus-5 (highest accuracy)",
+                description: "Claude Messages API, claude-opus-5",
                 default: false,
                 modes: Mode::ALL,
             },
@@ -521,6 +584,13 @@ pub const PROVIDERS: &[ProviderInfo] = &[
                 provider: "anthropic",
                 model: "claude-haiku-5-5",
                 description: "Claude Messages API, claude-haiku-5-5 (cheapest Claude, 1M context)",
+                default: false,
+                modes: Mode::ALL,
+            },
+            ModelInfo {
+                provider: "anthropic",
+                model: "claude-fable-5-2",
+                description: "Claude Messages API, claude-fable-5-2 (most capable Claude; tool_choice auto; requires 30-day retention)",
                 default: false,
                 modes: Mode::ALL,
             },
@@ -559,6 +629,13 @@ pub const PROVIDERS: &[ProviderInfo] = &[
         models: &[
             ModelInfo {
                 provider: "datalab",
+                model: "lite",
+                description: "Datalab Convert mode=lite (text layer only, no images or LLM; cheapest)",
+                default: false,
+                modes: PARSE_OCR,
+            },
+            ModelInfo {
+                provider: "datalab",
                 model: "fast",
                 description: "Datalab Convert mode=fast (lowest latency, digital-native documents)",
                 default: false,
@@ -585,7 +662,7 @@ pub const PROVIDERS: &[ProviderInfo] = &[
         display_name: "Unstructured",
         env_var: "UNSTRUCTURED_API_KEY",
         base_url: "https://api.unstructuredapp.io",
-        docs: "https://docs.unstructured.io/api-reference/partition/overview",
+        docs: "https://docs.unstructured.io/api-reference/legacy-api/partition/overview",
         models: &[
             ModelInfo {
                 provider: "unstructured",
@@ -620,14 +697,14 @@ pub const PROVIDERS: &[ProviderInfo] = &[
             ModelInfo {
                 provider: "upstage",
                 model: "document-parse",
-                description: "Upstage Document Parse (layout to HTML/Markdown; 100 pages sync, 1000 async)",
+                description: "Upstage Document Parse (layout to HTML/Markdown; 100 pages sync, 2000 async)",
                 default: true,
                 modes: PARSE_OCR,
             },
             ModelInfo {
                 provider: "upstage",
                 model: "document-parse-nightly",
-                description: "Upstage Document Parse nightly build (newest layout model, may change without notice)",
+                description: "Upstage Document Parse nightly build (unverified: not on Upstage's model pages; may change without notice)",
                 default: false,
                 modes: PARSE_OCR,
             },
@@ -770,6 +847,62 @@ pub const PROVIDERS: &[ProviderInfo] = &[
                 default: false,
                 modes: PARSE_OCR,
             },
+            ModelInfo {
+                provider: "opendocrouter",
+                model: "google/gemini-4-argon",
+                description: "Gemini 4 Argon via OpenDocRouter",
+                default: false,
+                modes: PARSE_OCR,
+            },
+            ModelInfo {
+                provider: "opendocrouter",
+                model: "meta/muse-spark-1.3-minimal",
+                description: "Muse Spark 1.3 (minimal reasoning) via OpenDocRouter",
+                default: false,
+                modes: PARSE_OCR,
+            },
+            ModelInfo {
+                provider: "opendocrouter",
+                model: "meta/muse-wonder-1.0-minimal",
+                description: "Muse Wonder 1.0 (minimal reasoning) via OpenDocRouter",
+                default: false,
+                modes: PARSE_OCR,
+            },
+            ModelInfo {
+                provider: "opendocrouter",
+                model: "mistral/mistral-ocr-4-1",
+                description: "Mistral OCR 4.1 via OpenDocRouter",
+                default: false,
+                modes: PARSE_OCR,
+            },
+            ModelInfo {
+                provider: "opendocrouter",
+                model: "mistral/mistral-ocr-4-1-annotations",
+                description: "Mistral OCR 4.1 with annotations via OpenDocRouter",
+                default: false,
+                modes: PARSE_OCR,
+            },
+            ModelInfo {
+                provider: "opendocrouter",
+                model: "llamaindex/ocria-1",
+                description: "OCRia-1 (LlamaIndex) via OpenDocRouter",
+                default: false,
+                modes: PARSE_OCR,
+            },
+            ModelInfo {
+                provider: "opendocrouter",
+                model: "lightonai/lightonocr-3-1b",
+                description: "LightOnOCR-3-1B (open OCR model hosted by OpenDocRouter; cold starts)",
+                default: false,
+                modes: PARSE_OCR,
+            },
+            ModelInfo {
+                provider: "opendocrouter",
+                model: "nvidia/nemotron-3.5-parse",
+                description: "Nemotron 3.5 Parse (open OCR model hosted by OpenDocRouter; cold starts)",
+                default: false,
+                modes: PARSE_OCR,
+            },
         ],
     },
     ProviderInfo {
@@ -845,7 +978,7 @@ pub const PROVIDERS: &[ProviderInfo] = &[
             ModelInfo {
                 provider: "vllm",
                 model: "dots.mocr",
-                description: "rednote-hilab/dots.mocr on your vLLM: page images, layout JSON with boxes; free, self-hosted",
+                description: "dots-studio/dots.mocr on your vLLM: page images, layout JSON with boxes; free, self-hosted",
                 default: false,
                 modes: PARSE_OCR,
             },
@@ -1020,8 +1153,21 @@ mod tests {
             model_info("opendocrouter", "google/gemini-3-flash").unwrap().qualified(),
             "opendocrouter/google/gemini-3-flash"
         );
-        assert_eq!(m.len(), 80);
+        assert_eq!(m.len(), 99);
         assert!(m.contains(&"azure_openai/<deployment>".to_string()));
+        assert!(!m.contains(&"mistral/ocr-4-0".to_string()), "retired 2026-09-30");
+    }
+
+    #[test]
+    fn current_defaults() {
+        assert_eq!(ModelRef::parse("openai").unwrap().qualified(), "openai/gpt-6-luna");
+        assert_eq!(ModelRef::parse("claude").unwrap().qualified(), "anthropic/claude-sonnet-5-5");
+        assert_eq!(ModelRef::parse("gemini").unwrap().qualified(), "gemini/4-hydrogen");
+        // Deprecated Gemini ids stay registered so existing code keeps working.
+        for m in ["gemini/2.5-flash", "gemini/2.5-pro", "gemini/3.5-flash"] {
+            assert!(ModelRef::parse_for(m, Mode::Extract).is_ok(), "{m}");
+        }
+        assert_eq!(ModelRef::parse_for("llamaparse", Mode::Extract).unwrap().qualified(), "llamaparse/cost_effective");
     }
 
     #[test]

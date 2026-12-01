@@ -26,6 +26,8 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 pub const NAME: &str = "reducto";
+/// `settings.model` value for Reducto's pre-r-1 Parse model.
+const LEGACY_MODEL: &str = "legacy";
 const ENV_KEY: &str = "REDUCTO_API_KEY";
 const ENV_BASE: &str = "REDUCTO_BASE_URL";
 const DEFAULT_BASE: &str = "https://platform.reducto.ai";
@@ -348,10 +350,16 @@ fn build_body(request: &DocumentRequest, model: &str, input: &str) -> Result<Val
         "formatting": { "table_output_format": "md" },
         "settings": {},
     });
+    // Parse defaults to r-1 from 2026-12-07, and agentic scopes do nothing there, so the legacy
+    // models are pinned explicitly. Source: <https://docs.reducto.ai/parse/r-1>.
     match model {
-        "standard" => {}
+        "standard" => body["settings"]["model"] = json!(LEGACY_MODEL),
         "r-1" => body["settings"]["model"] = json!("r-1"),
-        "agentic" => body["enhance"] = json!({ "agentic": [{ "scope": "text" }, { "scope": "table" }] }),
+        "r-1-mini" => body["settings"]["model"] = json!("r-1-mini"),
+        "agentic" => {
+            body["settings"]["model"] = json!(LEGACY_MODEL);
+            body["enhance"] = json!({ "agentic": [{ "scope": "text" }, { "scope": "table" }] });
+        }
         other => return Err(Error::unsupported_model(format!("reducto: unknown model '{other}'"))),
     }
     if let Some(pages) = &request.pages {
@@ -390,6 +398,9 @@ fn build_extract_body(request: &ExtractRequest, model: &str, input: &str) -> Res
         "deep_extract" => body["settings"]["deep_extract"] = json!(true),
         other => return Err(Error::unsupported_model(format!("reducto: unknown extract model '{other}'"))),
     }
+    // Pin the parse Extract runs to the legacy model, so its price ($15/1k pages on top of the
+    // extract charge) and behaviour do not change when Parse moves to r-1 on 2026-12-07.
+    body["parsing"] = json!({ "settings": { "model": LEGACY_MODEL } });
     if request.citations {
         body["settings"]["citations"] = json!({ "enabled": true });
     }
@@ -893,6 +904,37 @@ mod tests {
         assert!(b["settings"].get("citations").is_none());
         assert!(b["instructions"].get("system_prompt").is_none());
         assert!(build_extract_body(&plain, "nope", "u").is_err());
+    }
+
+    #[test]
+    fn extract_pins_its_parse_to_the_legacy_model() {
+        let plain = ExtractRequest::new(DocumentRequest::from_url("u"), json!({"type": "object"}));
+        for model in ["extract", "deep_extract"] {
+            let b = build_extract_body(&plain, model, "u").unwrap();
+            assert_eq!(b["parsing"]["settings"]["model"], "legacy", "{model}");
+            assert!(b["settings"].get("model").is_none(), "{model}: the extract settings stay untouched");
+        }
+        // A caller can still choose the parse model through provider_options.
+        let doc = DocumentRequest::from_url("u").provider_options(json!({"parsing": {"settings": {"model": "r-1"}}}));
+        let b = build_extract_body(&ExtractRequest::new(doc, json!({"type": "object"})), "extract", "u").unwrap();
+        assert_eq!(b["parsing"]["settings"]["model"], "r-1");
+    }
+
+    #[test]
+    fn parse_bodies_pin_the_model() {
+        let req = DocumentRequest::from_url("u");
+        let b = build_body(&req, "standard", "u").unwrap();
+        assert_eq!(b["settings"]["model"], "legacy");
+        assert!(b.get("enhance").is_none());
+        let b = build_body(&req, "agentic", "u").unwrap();
+        assert_eq!(b["settings"]["model"], "legacy", "agentic scopes only work on the legacy model");
+        assert_eq!(b["enhance"]["agentic"][1]["scope"], "table");
+        let b = build_body(&req, "r-1-mini", "u").unwrap();
+        assert_eq!(b["settings"]["model"], "r-1-mini");
+        assert!(b.get("enhance").is_none());
+        // Jobs submissions go through the same builder.
+        let b = build_submit_body(&req, "standard", "u").unwrap();
+        assert_eq!(b["settings"]["model"], "legacy");
     }
 
     #[test]

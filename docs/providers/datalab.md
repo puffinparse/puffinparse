@@ -17,7 +17,7 @@
 | API key | `DATALAB_API_KEY` (or `api_key` on the request) — sent as the `X-API-Key` header |
 | Docs | <https://documentation.datalab.to> |
 | API version | Path-versioned (`/api/v1/convert`). The response echoes the engine versions in `versions` (`marker`, `surya`) |
-| Checked against | **not live-verified** (see banner) — documentation read 2026-09-11 |
+| Checked against | **not live-verified** (see banner) — documentation read 2026-09-11, models and prices re-checked 2026-12-01 |
 | Implementation | `crates/puffinparse-core/src/providers/datalab.rs` |
 
 Datalab is the hosted version of **Marker** (plus Surya and Chandra), the open-source PDF → markdown
@@ -28,14 +28,22 @@ pipeline. The response shapes below are Marker's own: `markdown`, an HTML-carryi
 
 | Model | Provider parameter | Modes | List price (`pricing.json`) |
 |---|---|---|---|
-| `datalab/fast` | `mode=fast` | `parse`, `ocr` (derived) | $0.004 / page |
-| `datalab/balanced` *(default)* | `mode=balanced` | `parse`, `ocr` (derived) | $0.004 / page |
-| `datalab/accurate` | `mode=accurate` | `parse`, `ocr` (derived) | $0.010 / page |
+| `datalab/lite` | `mode=lite` | `parse`, `ocr` (derived) | $0.000375 / page |
+| `datalab/fast` | `mode=fast` | `parse`, `ocr` (derived) | $0.001 / page |
+| `datalab/balanced` *(default)* | `mode=balanced` | `parse`, `ocr` (derived) | $0.003 / page |
+| `datalab/accurate` | `mode=accurate` | `parse`, `ocr` (derived) | $0.0075 / page |
 
-From the rate card at <https://www.datalab.to/pricing>: *Convert — fast / balanced* is **$4 per
-1 000 pages**, *Convert — accurate* is **$10 per 1 000 pages**. `balanced` is the default because
-the docs recommend it ("balance of speed and accuracy (recommended)"); `fast` suits clean digital
-PDFs at high throughput, `accurate` suits scans, dense layouts and complex tables.
+From the rate card at <https://www.datalab.to/pricing> (checked 2026-12-01): Convert *lite* is
+**$0.375 per 1 000 pages**, *fast* **$1**, *balanced* **$3** and *accurate* **$7.50**. `balanced` is
+the default because the docs recommend it ("balance of speed and accuracy (recommended)"); `fast`
+suits clean digital PDFs at high throughput, `accurate` suits scans, dense layouts and complex
+tables.
+
+`lite` reads the PDF's text layer only: no OCR, no images and no LLM, so it suits born-digital
+documents and returns little or nothing for scans. The API rejects `extras`, `word_bboxes`,
+`merge_cross_page` and checkpoints (`save_checkpoint`) in `lite` mode
+(<https://documentation.datalab.to/api-reference/convert-document>); PuffinParse sends the same
+request as for the other modes and does not strip those options if you pass them.
 
 **Naming note.** These names track the documented `mode` parameter of the **current** `/api/v1/convert`
 endpoint. The older `/api/v1/marker` endpoint (with `use_llm`, `force_ocr`, `format_lines`) is
@@ -44,10 +52,10 @@ so there is no `datalab/marker` / `datalab/marker-llm` pair: `use_llm` no longer
 field, and its role is taken by `mode=accurate`.
 
 Add-ons that change the bill are **not** enabled by PuffinParse and must be opted into through
-`provider_options`: `word_bboxes` (+$3/1k pages), `extras="table_cell_bboxes"` or `"list_item_bboxes"`
-(+$6/1k each, word prediction included once), `chart_understanding` (+$3/1k), `infographic`
-(+$4/1k), `merge_cross_page` (variable compute, ~$0.50/document), and EU `processing_location`
-(1.25× usage).
+`provider_options`: `word_bboxes` (+$1.50/1k pages; `extras="table_cell_bboxes"` and
+`"list_item_bboxes"` are free once word boxes are on), `chart_understanding` (+$2.25/1k),
+`infographic` (+$3/1k), track changes (+$4.50/1k), `merge_cross_page` (variable compute,
+~$0.50/document), and EU `processing_location` (+25%).
 
 ## 3. Request flow PuffinParse uses
 
@@ -55,7 +63,7 @@ Add-ons that change the bill are **not** enabled by PuffinParse and must be opte
 
    | Field | Value |
    |---|---|
-   | `mode` | the model name (`fast` \| `balanced` \| `accurate`) |
+   | `mode` | the model name (`lite` \| `fast` \| `balanced` \| `accurate`) |
    | `output_format` | `json,markdown` — **both formats in one conversion**, one page charge |
    | `paginate` | `true` (page delimiters in the markdown) |
    | `page_range` | from `pages`, **converted 1-based → 0-based**: `"1-3,5"` → `"0-2,4"`; an open range `"10-"` becomes `"9-6999"` (7 000 pages is the per-request ceiling) |
@@ -206,7 +214,7 @@ caps each request.
 # 1. Benchmarking: defeat the result cache so latency and cost are real.
 puffinparse.parse("doc.pdf", model="datalab/balanced", provider_options={"skip_cache": True})
 
-# 2. Per-cell and per-list-item boxes (HTML output, +$6 per 1k pages each).
+# 2. Per-cell and per-list-item boxes (HTML output; free with word boxes, which add $1.50 per 1k pages).
 puffinparse.parse("statement.pdf", model="datalab/accurate", include_raw=True,
               provider_options={"extras": "table_cell_bboxes,list_item_bboxes", "word_bboxes": True,
                                 "output_format": "json,html", "disable_html_prettify": True})
@@ -226,7 +234,7 @@ puffinparse.parse("doc.pdf", model="datalab/fast",
               provider_options={"token_efficient_markdown": True, "disable_image_extraction": True,
                                 "disable_image_captions": True})
 
-# 6. EU data residency (requires file_url or a pre-uploaded datalab:// reference, 1.25x usage).
+# 6. EU data residency (requires file_url or a pre-uploaded datalab:// reference, +25% usage).
 puffinparse.parse("https://example.com/doc.pdf", model="datalab/balanced",
               provider_options={"processing_location": "eu"})
 

@@ -13,7 +13,7 @@
 | API key | `MISTRAL_API_KEY` (or `api_key` on the request) — sent as `Authorization: Bearer <key>` |
 | Docs | <https://docs.mistral.ai/capabilities/OCR/basic_ocr> · API reference <https://docs.mistral.ai/api/> |
 | API version | Unversioned path prefix `/v1`; no version header. Model version is pinned through the model id (`mistral-ocr-4-1`, …). |
-| Checked against | 2026-09-11, against the published docs and the machine-readable spec at <https://docs.mistral.ai/openapi.yaml> (no live key in this environment — see §6) |
+| Checked against | 2026-12-01 (models and prices; first written 2026-09-11), against the published docs and the machine-readable spec at <https://docs.mistral.ai/openapi.yaml> (no live key in this environment — see §6) |
 | Implementation | `crates/puffinparse-core/src/providers/mistral.rs` |
 
 Mistral's Document AI OCR is a **single synchronous call**: `POST /v1/ocr` returns the whole document's
@@ -28,27 +28,30 @@ serves all three modes — `parse`, `ocr` and `extract` — from the same call.
 |---|---|---|
 | `mistral/ocr-latest` *(default)* | `mistral-ocr-latest` (currently aliases OCR 4.1) | $0.004 / page · $0.005 / annotated page |
 | `mistral/ocr-4-1` | `mistral-ocr-4-1` (OCR 4.1, GA 2026-07-16) | $0.004 / page · $0.005 / annotated page |
-| `mistral/ocr-4-0` | `mistral-ocr-4-0` (OCR 4.0, GA 2026-06-23) | $0.004 / page · $0.005 / annotated page |
 | `mistral/ocr-2512` | `mistral-ocr-2512` (OCR 3, GA 2025-12-18) | $0.002 / page · $0.003 / annotated page |
 
-All four serve `parse`, `ocr` and `extract`. Prices are the public per-1 000-page list prices from the
+All three serve `parse`, `ocr` and `extract`. Both `mistral-ocr-latest` and `mistral-ocr-4` alias
+OCR 4.1 (checked 2026-12-01 on <https://docs.mistral.ai/getting-started/models/models_overview/>);
+pin `ocr-4-1` when you want the version to stay fixed. Prices are the public per-1 000-page list prices from the
 model cards (<https://docs.mistral.ai/models/ocr-4-1>, <https://docs.mistral.ai/models/ocr-3-25-12>):
 $4 / 1 000 pages and $5 / 1 000 *annotated* pages for OCR 4.x, $2 / $3 for OCR 3. The "annotated page"
 rate is what `extract` mode bills, which is why the `extract` price in `pricing.json` is higher than
 `parse`/`ocr` for the same model.
 
-`mistral-ocr-2503` and `mistral-ocr-2505` (OCR 1 / OCR 2) are **retired** (2025-12-31 and 2026-05-31)
-and are deliberately not exposed.
+`mistral-ocr-2503` and `mistral-ocr-2505` (OCR 1 / OCR 2) and `mistral-ocr-4-0` (OCR 4.0) are
+**retired** (2025-12-31, 2026-05-31 and 2026-09-30; <https://docs.mistral.ai/models/ocr-4-0>) and
+are not exposed. `mistral/ocr-4-0` was removed from the registry on 2026-12-01; use `ocr-4-1`,
+which returns the same paragraph blocks plus block confidence scores.
 
 Feature availability differs by version and PuffinParse does not paper over it:
 
-| Feature | OCR 3 (`ocr-2512`) | OCR 4.0 | OCR 4.1 |
-|---|---|---|---|
-| Markdown + image boxes | yes | yes | yes |
-| `include_blocks` (paragraph blocks + labels) | accepted, returns empty | yes | yes |
-| `confidence_scores_granularity` block scores | no | no | yes |
-| `table_format`, `extract_header`, `extract_footer` | yes (OCR 2512+) | yes | yes |
-| Annotations (`extract`) | yes | yes | yes |
+| Feature | OCR 3 (`ocr-2512`) | OCR 4.1 |
+|---|---|---|
+| Markdown + image boxes | yes | yes |
+| `include_blocks` (paragraph blocks + labels) | accepted, returns empty | yes |
+| `confidence_scores_granularity` block scores | no | yes |
+| `table_format`, `extract_header`, `extract_footer` | yes (OCR 2512+) | yes |
+| Annotations (`extract`) | yes | yes |
 
 ## 3. Request flow PuffinParse uses
 
@@ -283,7 +286,8 @@ puffinparse.ocr("paper.pdf", model="mistral/ocr-latest", include_raw=True,
 * API reference (`POST /v1/ocr`): <https://docs.mistral.ai/api/endpoint/ocr> · full spec:
   <https://docs.mistral.ai/openapi.yaml>
 * Files API: <https://docs.mistral.ai/api/> (tag `files`) — `POST /v1/files`, `GET /v1/files/{id}/url`
-* Model cards: <https://docs.mistral.ai/models/ocr-4-1> · <https://docs.mistral.ai/models/ocr-4-0> ·
-  <https://docs.mistral.ai/models/ocr-3-25-12>
+* Model cards: <https://docs.mistral.ai/models/ocr-4-1> · <https://docs.mistral.ai/models/ocr-3-25-12>
+  · retired OCR 4.0: <https://docs.mistral.ai/models/ocr-4-0>
+* Models overview: <https://docs.mistral.ai/getting-started/models/models_overview/>
 * Pricing: <https://mistral.ai/pricing>
 * Batch API (bulk OCR at 50% off): <https://docs.mistral.ai/capabilities/batch>
