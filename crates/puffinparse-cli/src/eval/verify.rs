@@ -1,0 +1,431 @@
+//! The final check of `eval anonymize --mode replace`: is any real value still readable in a copy?
+//!
+//! Prevention (routing, redaction, metadata stripping) reduces leaks; this check is what makes the
+//! process fail closed. After a copy is written, every real value replaced in it and every term the
+//! user gave for it (a person's or household's single name words, written Capitalised or ALL CAPS;
+//! a firm's, address's or untyped term's whole text and each pair of adjacent distinctive words)
+//! is searched for, case-insensitively and on word boundaries, in four places:
+//!
+//! - `text layer`: poppler's `pdftotext` over an area far larger than the page, so text drawn off
+//!   the page counts too;
+//! - `stext`: MuPDF's own text extraction;
+//! - `rendered page`: Tesseract OCR of every page rendered with `pdftoppm` at the run's resolution
+//!   (and turned a quarter, half and three quarters for pages with text that does not run left to
+//!   right), so text in images counts;
+//! - `metadata`: every string of the file after `mutool clean -d` (decompressed): the Info
+//!   dictionary, annotations, outlines, form fields, strings in content streams, and the whole of
+//!   any XMP, XML, JavaScript or attached-file stream, read as PDFDocEncoding, UTF-8 or UTF-16.
+//!
+//! Binary streams (images, fonts, colour profiles) are skipped in the metadata channel: two
+//! letters of a name occur by chance in megabytes of compressed pixels, and what they show is
+//! covered by OCR. OCR can misread, so the check is a safety net, not proof; the agent's review of
+//! a few copies stays part of the workflow.
+
+use super::anonymize::{self, cased_ok, Term};
+use super::{fake, stext};
+use std::collections::BTreeSet;
+use std::path::Path;
+
+/// One thing that must not be readable in a copy: its letters and digits, lowercased.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Probe {
+    compact: String,
+    /// A single name word: found only where written Capitalised or ALL CAPS.
+    cased: bool,
+}
+
+/// Runs of letters and digits: what word boundaries cut a text into.
+fn runs(text: &str) -> Vec<&str> {
+    text.split(|c: char| !c.is_alphanumeric()).filter(|r| !r.is_empty()).collect()
+}
+
+fn compact(text: &str) -> String {
+    runs(text).concat().to_lowercase()
+}
+
+/// A word worth checking on its own: not a kept word (title, legal form, street type), not a
+/// two-letter state code, at least two characters.
+fn distinctive(word: &str) -> bool {
+    word.chars().count() >= 2
+        && !fake::is_kept_word(word)
+        && !(word.chars().count() == 2 && word.chars().all(|c| c.is_ascii_uppercase()))
+}
+
+/// What to look for in a copy: the real values replaced in it (`(kind, real)`) and the terms
+/// given for it.
+pub fn probes(values: &[(String, String)], terms: &[Term]) -> Vec<Probe> {
+    let mut out = BTreeSet::new();
+    let mut add = |text: &str, cased: bool| {
+        let c = compact(text);
+        if c.chars().count() >= 2 {
+            out.insert(Probe { compact: c, cased });
+        }
+    };
+    let named = |text: &str, kind: &str, cased: bool, add: &mut dyn FnMut(&str, bool)| {
+        let words: Vec<&str> = text.split_whitespace().collect();
+        let single = runs(text).len() == 1;
+        add(text, cased || (single && matches!(kind, "person" | "household") && text.chars().any(char::is_alphabetic)));
+        if single {
+            return;
+        }
+        match kind {
+            // Each name word on its own ("Doe", "WU"), as the replacement matched them.
+            "person" | "household" => {
+                for w in &words {
+                    for r in runs(w) {
+                        if distinctive(r) && r.chars().any(char::is_alphabetic) {
+                            add(r, true);
+                        }
+                    }
+                }
+            }
+            // Firms, addresses and other terms: pairs of adjacent distinctive words ("Blue
+            // Heron" of "Blue Heron Capital"). A single common word alone would fail half the
+            // documents in a dataset.
+            "firm" | "address" | "term" => {
+                let cores: Vec<String> = words.iter().map(|w| runs(w).concat()).collect();
+                for pair in cores.windows(2) {
+                    if distinctive(&pair[0]) && distinctive(&pair[1]) {
+                        add(&format!("{} {}", pair[0], pair[1]), false);
+                    }
+                }
+            }
+            // Numbers (phones, accounts, cards, ...) only as a whole: their fakes keep some parts.
+            _ => {}
+        }
+    };
+    for (kind, real) in values {
+        named(real, kind, false, &mut add);
+    }
+    for t in terms {
+        named(&t.text, &t.kind, t.cased, &mut add);
+    }
+    out.into_iter().collect()
+}
+
+/// Whether any probe is readable in `text`, on word boundaries: a probe matches whole runs of
+/// letters and digits, possibly several in a row ("Jane Doe", "524-8061", "5248061").
+pub fn found(text: &str, probes: &[Probe]) -> bool {
+    let hay = runs(text);
+    let lower: Vec<String> = hay.iter().map(|r| r.to_lowercase()).collect();
+    probes.iter().any(|p| {
+        (0..hay.len()).any(|i| {
+            if p.cased && !cased_ok(hay[i]) {
+                return false;
+            }
+            let mut acc = String::new();
+            for r in &lower[i..] {
+                acc.push_str(r);
+                if acc.len() >= p.compact.len() || !p.compact.starts_with(acc.as_str()) {
+                    break;
+                }
+            }
+            acc == p.compact
+        })
+    })
+}
+
+async fn run(cmd: &str, args: &[&std::ffi::OsStr], hint: &str) -> Result<std::process::Output, String> {
+    let out = tokio::process::Command::new(cmd)
+        .args(args)
+        .output()
+        .await
+        .map_err(|e| format!("cannot run {cmd} ({hint}): {e}"))?;
+    if !out.status.success() {
+        return Err(format!("{cmd} failed: {}", String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    Ok(out)
+}
+
+const POPPLER_HINT: &str = "install poppler: `brew install poppler` or `apt install poppler-utils`";
+
+/// The copy's text layer as poppler reads it, over an area far larger than any page.
+async fn text_layer(copy: &Path) -> Result<String, String> {
+    let cmd = std::env::var("PDFTOTEXT_CMD").unwrap_or_else(|_| "pdftotext".into());
+    let mut args: Vec<&std::ffi::OsStr> =
+        ["-q", "-raw", "-x", "-50000", "-y", "-50000", "-W", "200000", "-H", "200000"]
+            .iter()
+            .map(std::ffi::OsStr::new)
+            .collect();
+    args.push(copy.as_os_str());
+    args.push(std::ffi::OsStr::new("-"));
+    let out = run(&cmd, &args, POPPLER_HINT).await?;
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// OCR of every rendered page, plus each page in `turned` rendered at a quarter, half and three
+/// quarters turn (MuPDF's `mutool draw -R`).
+async fn ocr(copy: &Path, dpi: u32, turned: &BTreeSet<usize>, scratch: &Path) -> Result<String, String> {
+    let dir = scratch.join("verify-ocr");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let mut text = String::new();
+    for img in anonymize::render_pdf(copy, &dir, dpi).await? {
+        for w in anonymize::page_words(&img).await? {
+            text.push_str(&w.text);
+            text.push(' ');
+        }
+        text.push('\n');
+    }
+    let cmd = stext::mutool_cmd();
+    for page in turned {
+        for angle in [90, 180, 270] {
+            let img = dir.join(format!("turned-{page}-{angle}.png"));
+            let (r, a, n) = (dpi.to_string(), angle.to_string(), (page + 1).to_string());
+            let args: Vec<&std::ffi::OsStr> = vec![
+                "draw".as_ref(),
+                "-q".as_ref(),
+                "-r".as_ref(),
+                r.as_ref(),
+                "-R".as_ref(),
+                a.as_ref(),
+                "-o".as_ref(),
+                img.as_os_str(),
+                copy.as_os_str(),
+                n.as_ref(),
+            ];
+            run(&cmd, &args, stext::MUTOOL_HINT).await?;
+            for w in anonymize::page_words(&img).await? {
+                text.push_str(&w.text);
+                text.push(' ');
+            }
+            text.push('\n');
+        }
+    }
+    Ok(text)
+}
+
+/// Decode a PDF string's bytes: UTF-16 or UTF-8 with a byte-order mark, UTF-8, else
+/// PDFDocEncoding (read as Latin-1, which agrees with it on letters and digits).
+fn decode(bytes: &[u8]) -> String {
+    if bytes.starts_with(&[0xfe, 0xff]) || bytes.starts_with(&[0xff, 0xfe]) {
+        let be = bytes[0] == 0xfe;
+        let units: Vec<u16> = bytes[2..]
+            .chunks(2)
+            .map(|c| {
+                let (a, b) = (c[0], *c.get(1).unwrap_or(&0));
+                if be {
+                    u16::from_be_bytes([a, b])
+                } else {
+                    u16::from_le_bytes([a, b])
+                }
+            })
+            .collect();
+        return String::from_utf16_lossy(&units);
+    }
+    let b = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(bytes);
+    match std::str::from_utf8(b) {
+        Ok(s) => s.to_string(),
+        Err(_) => b.iter().map(|&c| char::from(c)).collect(),
+    }
+}
+
+/// Literal `( )` and hex `< >` strings of a stretch of PDF syntax, decoded.
+fn strings(data: &[u8], out: &mut String) {
+    let mut i = 0;
+    while i < data.len() {
+        match data[i] {
+            b'%' => {
+                while i < data.len() && data[i] != b'\n' && data[i] != b'\r' {
+                    i += 1;
+                }
+            }
+            b'(' => {
+                let mut depth = 1;
+                let mut buf = Vec::new();
+                i += 1;
+                while i < data.len() && depth > 0 {
+                    let c = data[i];
+                    match c {
+                        b'\\' if i + 1 < data.len() => {
+                            i += 1;
+                            let e = data[i];
+                            match e {
+                                b'n' => buf.push(b'\n'),
+                                b'r' => buf.push(b'\r'),
+                                b't' => buf.push(b'\t'),
+                                b'b' => buf.push(8),
+                                b'f' => buf.push(12),
+                                b'0'..=b'7' => {
+                                    let mut v = u32::from(e - b'0');
+                                    for _ in 0..2 {
+                                        if i + 1 < data.len() && (b'0'..=b'7').contains(&data[i + 1]) {
+                                            i += 1;
+                                            v = v * 8 + u32::from(data[i] - b'0');
+                                        }
+                                    }
+                                    buf.push((v & 0xff) as u8);
+                                }
+                                b'\r' | b'\n' => {}
+                                other => buf.push(other),
+                            }
+                        }
+                        b'(' => {
+                            depth += 1;
+                            buf.push(c);
+                        }
+                        b')' => {
+                            depth -= 1;
+                            if depth > 0 {
+                                buf.push(c);
+                            }
+                        }
+                        _ => buf.push(c),
+                    }
+                    i += 1;
+                }
+                out.push_str(&decode(&buf));
+                out.push('\n');
+                continue;
+            }
+            b'<' if data.get(i + 1) == Some(&b'<') => i += 1,
+            b'<' => {
+                let end = data[i..].iter().position(|&c| c == b'>').map_or(data.len(), |p| i + p);
+                let hex: Vec<u8> = data[i + 1..end].iter().copied().filter(u8::is_ascii_hexdigit).collect();
+                let bytes: Vec<u8> = hex
+                    .chunks(2)
+                    .map(|c| {
+                        let d = |x: u8| (x as char).to_digit(16).unwrap_or(0) as u8;
+                        d(c[0]) * 16 + c.get(1).map_or(0, |&x| d(x))
+                    })
+                    .collect();
+                out.push_str(&decode(&bytes));
+                out.push('\n');
+                i = end;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+}
+
+fn find(hay: &[u8], needle: &[u8], from: usize) -> Option<usize> {
+    if from >= hay.len() {
+        return None;
+    }
+    hay[from..].windows(needle.len()).position(|w| w == needle).map(|p| p + from)
+}
+
+/// Every string of a decompressed PDF, and the whole text of its metadata-like streams.
+pub fn pdf_text(data: &[u8]) -> String {
+    let mut out = String::new();
+    let mut pos = 0;
+    while let Some(s) = find(data, b"stream", pos) {
+        // `stream` as a keyword (not the tail of `endstream`), followed by an end of line.
+        let keyword =
+            (s == 0 || !data[s - 1].is_ascii_alphabetic()) && matches!(data.get(s + 6), Some(b'\r') | Some(b'\n'));
+        if !keyword {
+            strings(&data[pos..s + 6], &mut out);
+            pos = s + 6;
+            continue;
+        }
+        strings(&data[pos..s], &mut out);
+        let mut body_start = s + 6;
+        if data.get(body_start) == Some(&b'\r') {
+            body_start += 1;
+        }
+        if data.get(body_start) == Some(&b'\n') {
+            body_start += 1;
+        }
+        let body_end = find(data, b"endstream", body_start).unwrap_or(data.len());
+        let body = &data[body_start..body_end];
+        // The stream's dictionary: from the object's start to `stream`.
+        let dict_start = data[..s].windows(3).rposition(|w| w == b"obj").unwrap_or(0);
+        let dict = String::from_utf8_lossy(&data[dict_start..s]);
+        let meta = ["/Metadata", "/XML", "/JavaScript", "/JS", "/EmbeddedFile"].iter().any(|k| dict.contains(k));
+        let printable =
+            body.iter().filter(|&&c| c == b'\n' || c == b'\r' || c == b'\t' || (32..127).contains(&c)).count();
+        if meta {
+            out.push_str(&decode(body));
+            out.push('\n');
+        } else if body.is_empty() || printable * 10 >= body.len() * 9 {
+            // Text-like (content streams): its strings only, never its operators.
+            strings(body, &mut out);
+        }
+        pos = body_end + "endstream".len();
+    }
+    if pos < data.len() {
+        strings(&data[pos..], &mut out);
+    }
+    out
+}
+
+/// The copy's strings and metadata, decompressed by `mutool clean -d`.
+async fn metadata(copy: &Path, scratch: &Path) -> Result<String, String> {
+    let dump = scratch.join("verify-dump.pdf");
+    let cmd = stext::mutool_cmd();
+    run(&cmd, &["clean".as_ref(), "-d".as_ref(), copy.as_os_str(), dump.as_os_str()], stext::MUTOOL_HINT).await?;
+    let data = std::fs::read(&dump).map_err(|e| e.to_string())?;
+    let _ = std::fs::remove_file(&dump);
+    Ok(pdf_text(&data))
+}
+
+/// Check a copy: the channels in which any probe is still readable (empty when the copy is clean).
+pub async fn check(
+    copy: &Path,
+    probes: &[Probe],
+    dpi: u32,
+    turned: &BTreeSet<usize>,
+    scratch: &Path,
+) -> Result<Vec<&'static str>, String> {
+    if probes.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut failed = Vec::new();
+    if found(&text_layer(copy).await?, probes) {
+        failed.push("text layer");
+    }
+    let layer = stext::read(copy, scratch).await?;
+    let st: String = layer.iter().flat_map(|p| p.words.iter().map(stext::Word::text)).collect::<Vec<_>>().join(" ");
+    if found(&st, probes) {
+        failed.push("stext");
+    }
+    if found(&metadata(copy, scratch).await?, probes) {
+        failed.push("metadata");
+    }
+    if found(&ocr(copy, dpi, turned, scratch).await?, probes) {
+        failed.push("rendered page");
+    }
+    Ok(failed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn t(text: &str, kind: &str) -> Term {
+        Term::new(text, kind)
+    }
+
+    #[test]
+    fn probes_match_whole_words_in_any_spacing() {
+        let p = probes(
+            &[("phone".into(), "(575) 524-8061".into()), ("person".into(), "Jane Wu".into())],
+            &[t("Jane Wu", "person"), t("Blue Heron Capital", "firm")],
+        );
+        assert!(found("Call 575 524 8061 today", &p));
+        assert!(found("call (575)524-8061", &p));
+        assert!(found("Signed: WU, JANE", &p), "a single name word in capitals");
+        assert!(found("Mr. Wu's file", &p));
+        assert!(!found("the wu-tang clan", &p), "a lowercase single name word is not the name");
+        assert!(!found("Wuhan and Janet", &p), "never inside a longer word");
+        assert!(found("BLUE HERON fund", &p), "two adjacent words of a firm");
+        assert!(!found("a blue sky over Heron Lake", &p), "one common word alone is not the firm");
+        assert!(!found("call 575 555 0123", &p));
+    }
+
+    #[test]
+    fn reads_strings_and_metadata_streams_of_a_pdf() {
+        let pdf = b"1 0 obj\n<< /Title (Statement for Jane\\040Doe) /Author <FEFF004A0061006E006500200044006F0065> >>\nendobj\n\
+            2 0 obj\n<< /Type /Metadata /Subtype /XML /Length 40 >>\nstream\n<dc:creator>Ivan Petrov</dc:creator>\nendstream\nendobj\n\
+            3 0 obj\n<< /Length 30 >>\nstream\nBT (Hello Wu) Tj ET\nendstream\nendobj\n\
+            4 0 obj\n<< /Subtype /Image /Length 6 >>\nstream\n\x00\x01Wu\xff\xfe\nendstream\nendobj\n";
+        let text = pdf_text(pdf);
+        assert!(text.contains("Statement for Jane Doe"), "{text}");
+        assert!(text.contains("Jane Doe\n"), "UTF-16 hex string: {text}");
+        assert!(text.contains("Ivan Petrov"), "{text}");
+        assert!(text.contains("Hello Wu"), "{text}");
+        assert!(!text.contains("Type"), "names and operators are not text: {text}");
+        assert_eq!(text.matches("Wu").count(), 1, "binary streams are skipped: {text}");
+    }
+}

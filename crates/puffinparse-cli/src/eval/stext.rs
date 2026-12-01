@@ -26,12 +26,19 @@ pub struct Glyph {
 #[derive(Debug, Clone)]
 pub struct Word {
     pub line: usize,
+    /// The line's writing direction on the page (unit vector, y down): `(1, 0)` left to right.
+    pub dir: (f32, f32),
     pub glyphs: Vec<Glyph>,
 }
 
 impl Word {
     pub fn text(&self) -> String {
         self.glyphs.iter().map(|g| g.c).collect()
+    }
+
+    /// Runs left to right, level, as OCR reads it.
+    pub fn horizontal(&self) -> bool {
+        self.dir.0 > 0.999 && self.dir.1.abs() < 0.03
     }
 }
 
@@ -134,11 +141,12 @@ pub fn parse(xml: &str) -> Vec<Page> {
     let mut pages: Vec<Page> = Vec::new();
     let mut font = (String::new(), 0.0f32);
     let mut line = 0usize;
+    let mut dir = (1.0f32, 0.0f32);
     let mut word: Vec<Glyph> = Vec::new();
-    let flush = |word: &mut Vec<Glyph>, pages: &mut Vec<Page>, line: usize| {
+    let flush = |word: &mut Vec<Glyph>, pages: &mut Vec<Page>, line: usize, dir: (f32, f32)| {
         if !word.is_empty() {
             if let Some(p) = pages.last_mut() {
-                p.words.push(Word { line, glyphs: std::mem::take(word) });
+                p.words.push(Word { line, dir, glyphs: std::mem::take(word) });
             }
         }
     };
@@ -150,14 +158,20 @@ pub fn parse(xml: &str) -> Vec<Page> {
         let name = tag.split(|c: char| c.is_whitespace() || c == '/').next().unwrap_or("");
         match name {
             "page" => {
-                flush(&mut word, &mut pages, line);
+                flush(&mut word, &mut pages, line, dir);
                 let a = attrs(tag);
                 pages.push(Page { width: num(&a, "width"), height: num(&a, "height"), words: Vec::new() });
             }
             "line" | "/line" | "block" | "/block" => {
-                flush(&mut word, &mut pages, line);
+                flush(&mut word, &mut pages, line, dir);
                 if name == "line" {
                     line += 1;
+                    let d: Vec<f32> = get(&attrs(tag), "dir")
+                        .unwrap_or("1 0")
+                        .split_whitespace()
+                        .filter_map(|v| v.parse().ok())
+                        .collect();
+                    dir = if d.len() == 2 { (d[0], d[1]) } else { (1.0, 0.0) };
                 }
             }
             "font" => {
@@ -168,7 +182,7 @@ pub fn parse(xml: &str) -> Vec<Page> {
                 let a = attrs(tag);
                 let c = get(&a, "c").and_then(|s| s.chars().next()).unwrap_or(' ');
                 if c.is_whitespace() {
-                    flush(&mut word, &mut pages, line);
+                    flush(&mut word, &mut pages, line, dir);
                     continue;
                 }
                 let q: Vec<f32> =
@@ -196,7 +210,7 @@ pub fn parse(xml: &str) -> Vec<Page> {
             _ => {}
         }
     }
-    flush(&mut word, &mut pages, line);
+    flush(&mut word, &mut pages, line, dir);
     pages
 }
 
@@ -224,6 +238,11 @@ mod tests {
 <char c="D" quad="10 40 18 40 10 52 18 52" x="10" y="50" color="#000000"/>
 </font>
 </line>
+<line bbox="0 0 1 1" wmode="0" dir="0 -1">
+<font name="Helvetica" size="12">
+<char c="V" quad="10 40 18 40 10 52 18 52" x="10" y="50" color="#000000"/>
+</font>
+</line>
 </block>
 </page>
 <page id="page2" width="612" height="792">
@@ -232,7 +251,8 @@ mod tests {
         let pages = parse(xml);
         assert_eq!(pages.len(), 2);
         let w: Vec<String> = pages[0].words.iter().map(Word::text).collect();
-        assert_eq!(w, ["I,", "J&", "D"]);
+        assert_eq!(w, ["I,", "J&", "D", "V"]);
+        assert!(pages[0].words[2].horizontal() && !pages[0].words[3].horizontal(), "vertical text is told apart");
         assert_ne!(pages[0].words[1].line, pages[0].words[2].line, "a new line ends a word");
         let g = &pages[0].words[2].glyphs[0];
         assert_eq!((g.font.as_str(), g.size, g.y, g.y1), ("Helvetica-Bold", 12.0, 50.0, 52.0));

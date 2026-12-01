@@ -21,6 +21,7 @@ pub mod recommend;
 pub mod replace;
 pub mod run;
 pub mod stext;
+pub mod verify;
 pub mod view;
 
 use anyhow::{anyhow, bail, Result};

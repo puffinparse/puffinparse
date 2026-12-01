@@ -741,6 +741,15 @@ async fn anonymize_dataset(cfg: &Config, args: &Map<String, Value>) -> Result<To
     // The report counts values by kind; it never contains a real value (nor a fake one).
     let structured = serde_json::to_value(&report).map_err(|e| e.to_string())?;
     let n = report.redactions.values().sum::<usize>();
+    let skipped = report.docs.iter().filter(|d| d.skipped.is_some()).count();
+    let skipped = if skipped > 0 {
+        format!(
+            " {skipped} document(s) have no copy (see skipped: a copy that failed the final check was removed); add \
+             the missing terms and call again with update=true, or leave them out."
+        )
+    } else {
+        String::new()
+    };
     let text = match mode {
         anonymize::Mode::Redact => format!(
             "Wrote {} redacted copies to {} ({n} redactions). Look at a few redacted pages before running models on \
@@ -748,10 +757,11 @@ async fn anonymize_dataset(cfg: &Config, args: &Map<String, Value>) -> Result<To
             report.redacted_documents, report.output
         ),
         anonymize::Mode::Replace => format!(
-            "Wrote {} copies with fake values to {} ({n} values replaced). Next: read a few copies with \
-             document_text and look for real names, firms, addresses or numbers that are left; if you find any, call \
-             anonymize_dataset again with them added to terms and update=true. Then run models on the copy folder, \
-             never on the original. {structured}",
+            "Wrote {} checked copies with fake values to {} ({n} values replaced).{skipped} Next: read a few copies \
+             with document_text and look for real names, firms, addresses or numbers that are left (the check reads \
+             pages by OCR, which can miss); if you find any, call anonymize_dataset again with them added to terms and \
+             update=true. Then run models on the copy folder, never on the original, and never share its hidden \
+             .puffinparse-anonymize folder. {structured}",
             report.redacted_documents, report.output
         ),
     };
@@ -956,9 +966,12 @@ pub(crate) fn definitions(features: Features) -> Vec<Value> {
             "Anonymize documents locally",
             "Before running models on personal documents: make copies on this machine with the personal data \
              replaced. mode=replace (default) swaps each real value for a consistent fake of the same shape (the same \
-             name gets the same fake name in every document); digital PDFs keep their text layer, scans are OCR'd \
-             with the local Tesseract engine and flattened. Each copy gets an answer key of the fakes inserted, which \
-             analyze_run scores every model against. mode=redact draws black boxes into image-only copies instead. \
+             name gets the same fake name in every document); digital PDFs keep their text layer, scans (and pages \
+             whose text layer cannot be trusted) are OCR'd with the local Tesseract engine and flattened. Every copy \
+             is checked before it is kept: a copy in which a replaced value or term can still be read (text layer, \
+             OCR of the rendered pages, metadata) is deleted and the document reported as skipped. Copies are named \
+             doc-0001.pdf, ... Each copy gets an answer key of the fakes inserted, which analyze_run scores every \
+             model against. mode=redact draws black boxes into image-only copies instead. \
              Emails, phone numbers, card numbers, IBANs, SSNs and account numbers are found by pattern; names, \
              households, firms and addresses must be passed as terms or in terms_file. Nothing is sent anywhere, and \
              no real value appears in the result. Needs MuPDF (mutool), poppler and Tesseract.",
