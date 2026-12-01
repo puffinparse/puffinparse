@@ -130,6 +130,12 @@
           "description": "Responses API vision transcription and strict-schema extraction."
         },
         {
+          "slug": "providers/azure-openai",
+          "title": "Azure OpenAI",
+          "source": "docs/providers/azure-openai.md",
+          "description": "The OpenAI Responses API call against your Azure OpenAI deployment, by deployment name."
+        },
+        {
           "slug": "providers/anthropic",
           "title": "Anthropic (Claude)",
           "source": "docs/providers/anthropic.md",

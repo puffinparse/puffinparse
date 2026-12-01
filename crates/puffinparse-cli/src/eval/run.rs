@@ -429,8 +429,19 @@ pub fn prepare_resume(dir: &Path, via: &Via, max_cost_usd: Option<f64>) -> Resul
 }
 
 pub fn check_budget(est: &Estimate, max_cost_usd: Option<f64>) -> Result<(), String> {
-    // A model without a list price is not free: without a cap nothing would stop its spend.
-    let priced = est.total_usd > 0.0 || !est.unpriced_models.is_empty();
+    // A model without a list price is not free, and a cap cannot bound what it cannot price: such a
+    // call would count as $0 against max_cost_usd. Refuse it before any call is made.
+    if !est.unpriced_models.is_empty() {
+        return Err(format!(
+            "{} {} no list price, so a spending cap cannot be enforced for {}. For an Azure OpenAI deployment set \
+             AZURE_OPENAI_MODEL (or provider_options.base_model) to the OpenAI model it runs, or give it a per-page \
+             price with set_pricing; otherwise leave it out of the run",
+            est.unpriced_models.join(", "),
+            if est.unpriced_models.len() == 1 { "has" } else { "have" },
+            if est.unpriced_models.len() == 1 { "it" } else { "them" }
+        ));
+    }
+    let priced = est.total_usd > 0.0;
     match max_cost_usd {
         Some(max) if est.total_usd > max => Err(format!(
             "estimated cost ${:.2} at list price is above max_cost_usd ${max:.2}; raise it after the user agrees, or run \
@@ -776,7 +787,9 @@ pub async fn execute(prep: Prepared, caller: Caller, opts: ExecOptions, progress
                             *r = (*r - expected).max(0.0);
                         }
                         let mut p = progress.inner.lock().unwrap_or_else(|p| p.into_inner());
-                        let cost = record.cost_usd.unwrap_or(0.0);
+                        // A successful call that reports no cost is counted at its list-price estimate,
+                        // never as free, so the cap still holds.
+                        let cost = record.cost_usd.unwrap_or(if record.ok { expected } else { 0.0 });
                         p.spent_usd += cost;
                         p.done += 1;
                         if !record.ok {
@@ -940,6 +953,26 @@ mod tests {
         let (_, m) = plan(&spec(&dir, &["tesseract"]), &Via::Keys).unwrap();
         assert!(check_budget(&m.estimate, None).is_ok());
         assert!(plan(&spec(&dir, &["reducto/extract"]), &Via::Keys).is_err());
+    }
+
+    #[test]
+    fn an_unpriced_deployment_is_listed_and_refused() {
+        if std::env::var("AZURE_OPENAI_MODEL").is_ok() {
+            return; // the deployment is priced from the environment then
+        }
+        let dir = dataset(2);
+        let (_, m) = plan(&spec(&dir, &["azure_openai/Prod-Luna", "tesseract"]), &Via::Keys).unwrap();
+        // The deployment name keeps its case through planning.
+        assert_eq!(m.models, ["azure_openai/Prod-Luna", "tesseract/default"]);
+        assert_eq!(m.estimate.unpriced_models, ["azure_openai/Prod-Luna"]);
+        assert!(m.estimate.per_model["azure_openai/Prod-Luna"].usd.is_none());
+        assert_eq!(m.estimate.total_usd, 0.0);
+        // An unpriced model is refused even with a cap: the cap could not bound its spend.
+        for cap in [None, Some(1.0)] {
+            let e = check_budget(&m.estimate, cap).unwrap_err();
+            assert!(e.contains("azure_openai/Prod-Luna has no list price") && e.contains("AZURE_OPENAI_MODEL"), "{e}");
+        }
+        assert!(plan(&spec(&dir, &["azure_openai/bad name"]), &Via::Keys).is_err());
     }
 
     #[test]
