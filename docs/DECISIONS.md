@@ -555,10 +555,12 @@ the same Responses API body as OpenAI at `{endpoint}/openai/v1/responses`, witho
 - **Pricing from an optional base model.** `AZURE_OPENAI_MODEL` (all calls and estimates) or
   `provider_options.base_model` (one call) names the OpenAI model a deployment runs; when it is in
   the OpenAI per-token table the call is priced at OpenAI's list price, otherwise the cost is
-  unknown and `eval run` treats the model like any other without a list price (it needs a spending
-  cap). The same base model decides `temperature` versus `reasoning`; without it neither is sent.
+  unknown and `eval run` refuses the model (a spending cap cannot bound an unpriced model). The
+  same base model decides `temperature` versus `reasoning`; without it neither is sent.
 
 **Consequences.** Deployment names are not known in advance, so `puffinparse models` can neither
 list nor check them: a wrong name fails at Azure with `DeploymentNotFound`. Costs are
-OpenAI list prices, which can differ from Azure's rates by deployment type and region;
-`set_pricing` overrides them per deployment. PDF input depends on what the deployment supports.
+OpenAI list prices, which can differ from Azure's rates by deployment type and region; a
+`set_pricing` entry is used for estimates and for calls with no known base model, while a call with
+a known base model is still costed from its token usage. `eval run` refuses an unpriced deployment,
+since a spending cap cannot bound it. PDF input depends on what the deployment supports.
