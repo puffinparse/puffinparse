@@ -1,9 +1,11 @@
 # Azure OpenAI (Responses API)
 
-> **Status: docs-only.** Implemented from Microsoft's published Azure OpenAI documentation and
-> tested against fixture payloads and a local mock server. It has not yet been run against a live
-> Azure OpenAI resource, so expect wire-format differences. Help verify it:
-> [issue #10](https://github.com/ajinkyashejul/puffinparse/issues/10).
+> **Status: live-verified.** The `#[ignore]`d live test passes against a real Azure OpenAI
+> resource (a GlobalStandard `gpt-5.6-luna` deployment in East US): a two-page PDF parsed through
+> `input_file`, and a structured extraction from an image, both priced from real token usage with
+> `AZURE_OPENAI_MODEL`. The fixture under `crates/puffinparse-core/tests/fixtures/` follows
+> Microsoft's documented response shape rather than a captured live response. Other deployment
+> types and regions may differ, particularly in PDF support.
 
 ## 1. Summary
 
