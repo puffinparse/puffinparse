@@ -371,7 +371,8 @@ async fn metadata(copy: &Path, scratch: &Path) -> Result<String, String> {
 
 /// Whether the pattern detectors (`kinds`: emails, phones, SSNs, ...) still find a value in
 /// `text` that is neither part of one of the copy's own `fakes` nor, for the weak patterns (phone
-/// and account numbers), part of one word the edit read and `kept` as it was (a case number
+/// and account numbers), part of a single word the edit read and `kept` as it was (never a run of
+/// kept words: a phone number split over two lines in one extraction is one line in another) (a case number
 /// "D-307-CV-2011-02942" that another extractor splits so that it looks like a phone number).
 /// Each value is compared whole, as the run of words the detectors join into it, never word by
 /// word: "212 867 2024" is one phone number, however common its groups are on the page. This
@@ -407,23 +408,10 @@ pub fn unreplaced(text: &str, kinds: &[String], fakes: &[String], kept: &[String
         }
         last = Some(i);
     }
-    // A run of consecutive kept words, as one compact string ("431-432," "51" → "43143251").
-    let kept_run = |v: &str| {
-        (0..kept.len()).any(|s| {
-            let mut acc = String::new();
-            for k in &kept[s..] {
-                acc.push_str(k);
-                if acc.len() >= v.len() || !v.starts_with(acc.as_str()) {
-                    break;
-                }
-            }
-            acc == v
-        })
-    };
     values.iter().any(|(kind, v)| {
         let weak = matches!(kind.as_str(), "phone" | "account");
         let n = v.chars().count();
-        n >= 2 && !like_fake(v, &fakes) && !(weak && (kept.iter().any(|k| k.contains(v.as_str())) || kept_run(v)))
+        n >= 2 && !like_fake(v, &fakes) && !(weak && kept.iter().any(|k| k.contains(v.as_str())))
     })
 }
 
@@ -436,7 +424,7 @@ pub fn like_fake(v: &str, fakes: &[String]) -> bool {
 }
 
 /// Levenshtein distance between two strings.
-fn edit_distance(a: &str, b: &str) -> usize {
+pub fn edit_distance(a: &str, b: &str) -> usize {
     let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
     let mut prev: Vec<usize> = (0..=b.len()).collect();
     for (i, x) in a.iter().enumerate() {
@@ -531,6 +519,9 @@ mod tests {
         assert!(!unreplaced("Case D-307-CV -2011-02942", &kinds, &fakes, &kept));
         // A value is compared whole: groups found elsewhere on the page do not excuse it.
         assert!(unreplaced("Call 212 867 2024", &kinds, &["(212) 555-0199".to_string()], &kept));
+        // A phone number the edit read as two lines ("(415) 867" / "2671") is not excused.
+        let split = ["(415)".to_string(), "867".to_string(), "2671".to_string()];
+        assert!(unreplaced("Call us at (415) 867 2671", &kinds, &fakes, &split));
         // A fake OCR misread (a digit dropped, a bracket added) is still the fake; a real number
         // in the same area code is not.
         let phone = ["(575) 555-0169".to_string(), "0882315811323".to_string()];
