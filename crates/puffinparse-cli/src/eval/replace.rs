@@ -148,15 +148,16 @@ struct Value {
     words: Vec<usize>,
 }
 
-/// Consecutive hits of one kind form one value, but never across a line break or after a word
-/// ending in `;` or `:` ("Doe; Jane" is two names, "Account: 12" never joins the label).
+/// Consecutive hits of one kind form one value, but never across a line break (unless a word is
+/// hyphenated across it) or after a word ending in `;` or `:` ("Doe; Jane" is two names,
+/// "Account: 12" never joins the label).
 fn group(hits: &[(usize, String)], words: &[PageWord]) -> Vec<Value> {
     let mut out: Vec<Value> = Vec::new();
     for (i, kind) in hits {
         let joins = |v: &Value| {
             v.kind == *kind
                 && v.words.last() == Some(&(i - 1))
-                && words[*i].line == words[i - 1].line
+                && (words[*i].line == words[i - 1].line || anonymize::wraps(&words[i - 1], &words[*i]))
                 && !words[i - 1].text.ends_with([';', ':'])
         };
         match out.last_mut() {
@@ -213,13 +214,24 @@ fn plan_values(words: &[PageWord], hits: &[(usize, String)], faker: &mut Faker) 
             .zip(&ranges)
             .map(|(&i, &(s, e))| words[i].text.chars().skip(s).take(e - s).collect())
             .collect();
-        let real = pieces.join(" ");
+        // Words joined by a hyphenated line break are one word of the value ("Whit-" "field").
+        let mut real = String::new();
+        for (k, piece) in pieces.iter().enumerate() {
+            if k > 0 && anonymize::wraps(&words[v.words[k - 1]], &words[v.words[k]]) {
+                real = anonymize::unwrap_pair(&real, piece);
+            } else {
+                if k > 0 {
+                    real.push(' ');
+                }
+                real.push_str(piece);
+            }
+        }
         if real.chars().filter(|c| c.is_alphanumeric()).count() < 2 {
             continue;
         }
         let fake = faker.fake(&v.kind, &real)?;
         let tokens: Vec<&str> = fake.split(' ').collect();
-        let parts: Vec<_> = if tokens.len() == n {
+        let parts: Vec<_> = if tokens.len() == n && real.split(' ').count() == n {
             // Words the fake keeps as they are ("Family Trust", "LLC", "Suite") are left alone.
             v.words
                 .iter()
@@ -680,21 +692,27 @@ async fn replace_checked(
     scratch: &Path,
 ) -> Result<DocResult, String> {
     let src = root.join(&doc.id);
+    // The copy is written and checked in the private scratch folder and moved to `dest` only once
+    // it passed, so an interrupted run never leaves an unchecked copy in the output.
+    let ext = dest.extension().and_then(|e| e.to_str()).unwrap_or("pdf");
+    let work = scratch.join(format!("checked-copy.{ext}"));
     let layer = if doc.kind == "pdf" { stext::read(&src, scratch).await? } else { Vec::new() };
     let text_route = doc.kind == "pdf" && scan_reason(&src, &layer, scratch).await?.is_none();
     let mut edited = if text_route {
-        text_pdf(&src, dest, &layer, job, faker, scratch).await?
+        text_pdf(&src, &work, &layer, job, faker, scratch).await?
     } else {
-        scanned(doc, &src, dest, &layer, job, faker, scratch).await?
+        scanned(doc, &src, &work, &layer, job, faker, scratch).await?
     };
     // The final check: whatever the edit missed, a copy that still shows a real value is not kept.
-    let mut failed = check(&edited, dest, job, scratch).await?;
+    let mut failed = check(&edited, &[], &work, job, scratch).await?;
     if !failed.is_empty() && edited.route == "text" {
-        // Still readable after a text-layer edit (in an image, say): redo it through OCR, which
-        // replaces what the pages show, and check again.
-        let _ = std::fs::remove_file(dest);
-        edited = scanned(doc, &src, dest, &layer, job, faker, scratch).await?;
-        failed = check(&edited, dest, job, scratch).await?;
+        // Still readable after a text-layer edit (in an image, say, or in text MuPDF does not
+        // extract): redo it through OCR, which replaces what the pages show, and check again,
+        // still for every value the text layer held, even one OCR now misreads.
+        let earlier = std::mem::take(&mut edited.planned);
+        let _ = std::fs::remove_file(&work);
+        edited = scanned(doc, &src, &work, &layer, job, faker, scratch).await?;
+        failed = check(&edited, &earlier, &work, job, scratch).await?;
     }
     if !failed.is_empty() {
         return Err(format!(
@@ -702,16 +720,34 @@ async fn replace_checked(
             failed.join(", ")
         ));
     }
+    let _ = std::fs::remove_file(dest);
+    if std::fs::rename(&work, dest).is_err() {
+        std::fs::copy(&work, dest).map_err(|e| e.to_string())?;
+    }
     let answers = write_answers(dest, &edited.planned, &edited.remaining, job.terms)?;
     let (counts, mapping) = tally(&edited.planned);
     Ok(DocResult { pages: edited.pages, counts, route: edited.route, mapping, answers })
 }
 
-/// The channels of the final check in which a real value of this copy (or a term) is readable.
-async fn check(edited: &Edited, dest: &Path, job: &Job<'_>, scratch: &Path) -> Result<Vec<&'static str>, String> {
-    let values: Vec<(String, String)> = edited.planned.iter().map(|p| (p.kind.clone(), p.real.clone())).collect();
+/// The channels of the final check in which a real value of this copy (or of an `earlier`
+/// attempt), a term, or any personal data the detectors still find is readable.
+async fn check(
+    edited: &Edited,
+    earlier: &[Planned],
+    copy: &Path,
+    job: &Job<'_>,
+    scratch: &Path,
+) -> Result<Vec<&'static str>, String> {
+    let values: Vec<(String, String)> =
+        edited.planned.iter().chain(earlier).map(|p| (p.kind.clone(), p.real.clone())).collect();
     let probes = verify::probes(&values, job.terms);
-    verify::check(dest, &probes, job.dpi, &edited.turned, scratch).await
+    let allowed: Vec<String> = edited
+        .planned
+        .iter()
+        .map(|p| p.fake.clone())
+        .chain(edited.remaining.split_whitespace().map(str::to_string))
+        .collect();
+    verify::check(copy, &probes, job.kinds, &allowed, job.dpi, &edited.turned, scratch).await
 }
 
 // ---- the key and the mapping ---------------------------------------------------------------------
@@ -902,7 +938,10 @@ mod tests {
         // A name hyphenated at the end of a line: both halves are replaced.
         let found = reals("Co-owner: Robert Whit-\nfield and family", &[], &terms);
         let r: Vec<&str> = found.iter().map(|(_, r)| r.as_str()).collect();
-        assert_eq!(r, ["Robert Whit", "field"]);
+        assert_eq!(r, ["Robert Whitfield"]);
+        // Other dashes and slashes join compounds too.
+        let found = reals("Smith\u{2013}Doe and Doe/Smith", &[], &terms);
+        assert_eq!(found.len(), 2);
         // An ordinary hyphenated line break stays.
         assert!(reals("a well-\nknown fact", &[], &terms).is_empty());
     }

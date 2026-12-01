@@ -225,6 +225,27 @@ fn term_word(w: &str) -> String {
     n
 }
 
+/// Hyphens that break a word at the end of a line (ASCII, Unicode hyphen, non-breaking, soft).
+const HYPHENS: [char; 4] = ['-', '\u{2010}', '\u{2011}', '\u{ad}'];
+/// What joins the parts of a compound word ("Smith-Doe", "Smith–Doe", "Doe/Smith").
+const COMPOUND: [char; 7] = ['-', '\u{2010}', '\u{2011}', '\u{ad}', '\u{2013}', '\u{2014}', '/'];
+
+/// Whether `w` ends a line with a word hyphenated onto the next line's first word `next`
+/// ("Whit-" / "field"), as a text extractor or OCR reads "Whitfield".
+pub fn wraps(w: &PageWord, next: &PageWord) -> bool {
+    let t = w.text.trim_end_matches(HYPHENS);
+    next.line != w.line
+        && t.len() < w.text.len()
+        && w.text.len() - t.len() <= 3
+        && t.ends_with(char::is_alphabetic)
+        && next.text.starts_with(char::is_lowercase)
+}
+
+/// The word a hyphenated line break splits: "Whit-" and "field" give "Whitfield".
+pub fn unwrap_pair(first: &str, next: &str) -> String {
+    format!("{}{}", first.trim_end_matches(HYPHENS), next)
+}
+
 /// Indices of words to redact, with the kind that matched each (`term` for the user's terms).
 #[cfg(test)]
 pub fn detect(words: &[PageWord], kinds: &[String], terms: &[String]) -> Vec<(usize, String)> {
@@ -287,14 +308,8 @@ pub fn detect_terms(words: &[PageWord], kinds: &[String], terms: &[Term]) -> Vec
     let mut i = 0;
     while i < words.len() {
         let t = words[i].text.as_str();
-        let wraps = i + 1 < words.len()
-            && words[i + 1].line != words[i].line
-            && t.len() > 1
-            && t.ends_with('-')
-            && t[..t.len() - 1].ends_with(char::is_alphabetic)
-            && words[i + 1].text.starts_with(char::is_lowercase);
-        if wraps {
-            toks.push((term_word(&format!("{}{}", &t[..t.len() - 1], words[i + 1].text)), vec![i, i + 1]));
+        if i + 1 < words.len() && wraps(&words[i], &words[i + 1]) {
+            toks.push((term_word(&unwrap_pair(t, &words[i + 1].text)), vec![i, i + 1]));
             i += 2;
         } else {
             toks.push((term_word(t), vec![i]));
@@ -319,8 +334,8 @@ pub fn detect_terms(words: &[PageWord], kinds: &[String], terms: &[Term]) -> Vec
             let part = !whole
                 && tw.len() == 1
                 && toks[start].1.len() == 1
-                && first.contains('-')
-                && first.split('-').any(|p| term_word(p) == tw[0] && (!term.cased || cased_ok(p)));
+                && first.contains(COMPOUND)
+                && first.split(COMPOUND).any(|p| term_word(p) == tw[0] && (!term.cased || cased_ok(p)));
             if whole || part {
                 let n = if whole { tw.len() } else { 1 };
                 for (_, idx) in &toks[start..start + n] {
@@ -834,7 +849,10 @@ fn remove_stale(dir: &Path, keep: &std::collections::BTreeSet<PathBuf>) {
         if path.is_dir() {
             remove_stale(&path, keep);
             let _ = std::fs::remove_dir(&path);
-        } else if name.to_ascii_lowercase().ends_with(".pdf") || name.ends_with(".answers.json") {
+        } else if [".pdf", ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".webp", ".answers.json"]
+            .iter()
+            .any(|x| name.to_ascii_lowercase().ends_with(x))
+        {
             let _ = std::fs::remove_file(&path);
         }
     }
@@ -1054,6 +1072,11 @@ pub async fn anonymize(dataset_path: &Path, out: &Path, opts: &Options) -> Resul
                 let _ = std::fs::remove_file(format!("{}.answers.json", dest.display()));
                 // A missing engine fails every document the same way: stop at the first.
                 if e.contains("needs Tesseract") || e.contains("install poppler") || e.contains("mupdf-tools") {
+                    // An update that stops here must not leave the earlier run's copies, made
+                    // before any newly added term, next to the new ones.
+                    if opts.update {
+                        remove_stale(&out_root, &written);
+                    }
                     return Err(if opts.mode == Mode::Replace && e.contains("mupdf-tools") {
                         format!("{e}. Or use mode redact (black boxes, image-only copies), which does not need MuPDF.")
                     } else {
