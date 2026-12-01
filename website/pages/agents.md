@@ -226,13 +226,23 @@ consistent fake of the same shape:
   all agree). SSNs use the never-issued 9xx range, phone numbers the 555-01xx fiction range, card
   numbers a test prefix with a valid check digit, emails the reserved `example.com` domains.
 - Digital PDFs keep their text layer: the original characters are removed (not covered) and the
-  fake is written at the same position in the closest standard font. Scanned pages are read with
-  Tesseract, and the fakes are drawn into the image, which is then flattened.
+  fake is written at the same position in the closest standard font; text outside the page,
+  annotations and the document's metadata are removed too. Scans, and PDFs whose text layer may
+  not show what the page shows (an invisible OCR layer, large images, turned pages or text,
+  optional layers), are read with Tesseract, and the fakes are drawn into the image, which is then
+  flattened.
+- Every copy is checked before it is kept: if any replaced value or term can still be read in its
+  text layer (including text off the page), in OCR of its rendered pages or in its metadata, the
+  copy is deleted and the document reported as skipped (`verified` is true for the others). OCR can
+  misread, so the agent still reads a few copies.
+- Copies are named `doc-0001.pdf`, `doc-0002.pdf`, ...: no file name carries personal data, and no
+  report or tool result names the original files.
 - Each copy gets an answer key, `<copy>.answers.json`, listing the fakes inserted.
   `analyze_run` checks every model's output for them: **real accuracy on your own documents**
   (names, account numbers, amounts of identity), with no reference transcript needed.
-- The real-to-fake mapping stays in the output's hidden `.puffinparse-anonymize/` folder. No tool
-  result contains a real value.
+- The real-to-fake mapping, the original file names and the key stay in the output's hidden
+  `.puffinparse-anonymize/` folder (readable by you only). Never share that folder; share or upload
+  only the copies. No tool result contains a real value.
 
 Names are only found if you list them: pass `terms`, or a terms file with one list for every
 document and one per document (`{"terms": [...], "documents": {"<file>": [...]}}`, each term a
