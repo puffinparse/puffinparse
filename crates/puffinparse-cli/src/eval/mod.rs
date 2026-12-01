@@ -161,8 +161,8 @@ pub struct AnonymizeArgs {
     #[arg(long)]
     out: PathBuf,
     /// `replace` (default): consistent fake values in place of the real ones, digital PDFs keep their
-    /// text layer, each copy gets an answer key; needs MuPDF (`mutool`). `redact`: black boxes in
-    /// image-only copies.
+    /// text layer, each copy gets an answer key; needs MuPDF (`mutool`), poppler and Tesseract.
+    /// `redact`: black boxes in image-only copies.
     #[arg(long, default_value = "replace", value_parser = ["replace", "redact"])]
     mode: String,
     /// Extra words or phrases to replace or black out (names, company names, addresses). Repeatable.

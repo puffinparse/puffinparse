@@ -893,6 +893,21 @@ mod tests {
     }
 
     #[test]
+    fn hyphenated_and_line_wrapped_names_are_found() {
+        let terms = [("Jane Doe", "person"), ("Robert Whitfield", "person")];
+        // A name part inside a hyphenated word, capitalised: the whole word is replaced.
+        let found = reals("Jane Smith-Doe signed\nDoe-run permit\nthe doe-eyed deer", &[], &terms);
+        let r: Vec<&str> = found.iter().map(|(_, r)| r.as_str()).collect();
+        assert_eq!(r, ["Jane Smith-Doe", "Doe-run"]);
+        // A name hyphenated at the end of a line: both halves are replaced.
+        let found = reals("Co-owner: Robert Whit-\nfield and family", &[], &terms);
+        let r: Vec<&str> = found.iter().map(|(_, r)| r.as_str()).collect();
+        assert_eq!(r, ["Robert Whit", "field"]);
+        // An ordinary hyphenated line break stays.
+        assert!(reals("a well-\nknown fact", &[], &terms).is_empty());
+    }
+
+    #[test]
     fn amounts_dates_and_plan_numbers_near_cue_words_stay() {
         let text = "Loan amount: 250000.00\nActivity 20240115\nPlan year 401000\nAccount total $123456\n\
                     Account balance 1,234,567\nAcct # 98765432\nAccount No. XXXX-4821\nA/C 55501234";
