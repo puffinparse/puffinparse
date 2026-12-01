@@ -194,6 +194,7 @@ fn core_range(word: &str, first: bool, last: bool) -> (usize, usize) {
 }
 
 /// The real value's text, the fake for it, and each word's slice of the fake.
+#[derive(Clone)]
 struct Planned {
     kind: String,
     real: String,
@@ -741,6 +742,25 @@ async fn replace_checked(
         let mut again = scanned(doc, &first, &work, &[], job, faker, scratch, &skip).await?;
         let _ = std::fs::remove_file(&first);
         let mut planned = std::mem::take(&mut edited.planned);
+        // A fake OCR misread beyond the tolerance was replaced again: the new fake stands for the
+        // first value (mapping and answer key), and the misreading stays a probe.
+        for p2 in &mut again.planned {
+            let r2 = verify::compact(&p2.real);
+            let first = planned.iter().position(|p1| {
+                p1.kind == p2.kind && verify::edit_distance(&r2, &verify::compact(&p1.fake)) * 2 <= r2.chars().count()
+            });
+            if let Some(k) = first {
+                let p1 = planned.remove(k);
+                earlier.push(Planned {
+                    kind: p2.kind.clone(),
+                    real: p2.real.clone(),
+                    fake: p2.fake.clone(),
+                    parts: Vec::new(),
+                });
+                earlier.push(p1.clone());
+                p2.real = p1.real;
+            }
+        }
         planned.append(&mut again.planned);
         again.planned = planned;
         again.turned = std::mem::take(&mut edited.turned);
