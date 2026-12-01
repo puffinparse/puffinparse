@@ -545,7 +545,7 @@ puffinparse eval recommend --monthly-pages 20000 --needs tables,scans --zdr
 puffinparse eval run ~/docs -m reducto,llamaparse/cost_effective,tesseract --max-cost 5
 puffinparse eval analyze ~/docs/.puffinparse/runs/<run> --write-report
 puffinparse eval view ~/docs/.puffinparse/runs/<run>             # the benchmark viewer, on your run
-puffinparse eval anonymize ~/docs --out ~/docs-redacted          # optional, redacts locally first
+puffinparse eval anonymize ~/docs --out ~/docs-anon              # optional: fake values in place of personal data, plus an answer key
 ```
 
 </details>

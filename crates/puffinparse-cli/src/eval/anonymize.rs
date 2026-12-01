@@ -13,6 +13,7 @@
 //! names, companies and addresses as `terms`) before calling the copy anonymous.
 
 use super::dataset::{self, DatasetDoc};
+use super::{fake, replace};
 use puffinparse_core::{self as core, DocumentRequest};
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -20,32 +21,66 @@ use std::path::{Path, PathBuf};
 
 /// Detected by default. `date` and `id` (long letter-and-digit codes) are opt-in: on invoices
 /// and forms they are usually the content being tested, not personal data.
-pub const DEFAULT_KINDS: &[&str] = &["email", "phone", "card", "iban", "ssn"];
-pub const ALL_KINDS: &[&str] = &["email", "phone", "card", "iban", "ssn", "date", "id"];
+pub const DEFAULT_KINDS: &[&str] = &["email", "phone", "card", "iban", "ssn", "account"];
+pub const ALL_KINDS: &[&str] = &["email", "phone", "card", "iban", "ssn", "account", "date", "id"];
+/// Kinds a term can be given: names are replaced word by word with fake names, the rest keep
+/// their shape.
+pub const TERM_KINDS: &[&str] = &["person", "household", "firm", "address", "term"];
 
-#[derive(Debug, Clone)]
+/// What `eval anonymize` does to the personal data it finds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    /// Black boxes burned into image-only copies (every page becomes a scan).
+    Redact,
+    /// Consistent fake values in place of the real ones; digital PDFs keep their text layer, and
+    /// each copy gets an answer key of the values inserted.
+    #[default]
+    Replace,
+}
+
+#[derive(Debug, Clone, Default)]
 pub struct Options {
+    /// Untyped terms (kind `term`) for every document.
     pub terms: Vec<String>,
     /// Empty: [`DEFAULT_KINDS`].
     pub kinds: Vec<String>,
     pub dpi: u32,
+    pub mode: Mode,
+    /// A terms file: typed terms for every document and per document.
+    pub terms_file: Option<PathBuf>,
+    /// Re-use an earlier replace run's output folder and key: the same real values get the same
+    /// fakes, and the folder is rewritten.
+    pub update: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Default)]
 pub struct DocReport {
+    /// The document's neutral id (`doc-0001`): reports never name the original file.
     pub id: String,
-    /// Path of the redacted copy, relative to the output folder.
+    /// File name of the copy in the output folder (`doc-0001.pdf`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub output: Option<String>,
     pub pages: usize,
     pub redactions: BTreeMap<String, usize>,
+    /// Replace mode: `text` (text layer edited in place) or `scan` (OCR, then flattened).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub route: Option<String>,
+    /// Replace mode: fakes listed in the copy's answer key.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub answers: Option<usize>,
+    /// Replace mode: the copy passed the final check (no replaced value or term readable in its
+    /// text layer, off-page text, OCR of its rendered pages, or its metadata and strings).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub verified: Option<bool>,
+    /// Why there is no copy. Never contains a real value or the original file name.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub skipped: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Report {
-    pub source: String,
+    pub mode: Mode,
     pub output: String,
     pub kinds: Vec<String>,
     pub terms: usize,
@@ -63,6 +98,30 @@ pub struct Report {
 pub struct PageWord {
     pub text: String,
     pub bbox: core::BBox,
+    /// Line number on the page: values never run across a line break.
+    pub line: usize,
+}
+
+/// A term to find: the user's text and kind. `cased` terms are single name words taken from a
+/// longer name ("Wu" of "Jane Wu"); they match only a word written Capitalised or ALL CAPS (or,
+/// in a script without letter case, as given), so "Price" of "Jane Price" leaves "total price"
+/// alone. Whole terms match in any case.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Term {
+    pub text: String,
+    pub kind: String,
+    pub cased: bool,
+}
+
+impl Term {
+    pub fn new(text: &str, kind: &str) -> Self {
+        Self { text: text.to_string(), kind: kind.to_string(), cased: false }
+    }
+}
+
+/// Whether a document word may be a cased term: its first letter is not lowercase.
+pub fn cased_ok(word: &str) -> bool {
+    word.chars().find(|c| c.is_alphabetic()).is_some_and(|c| !c.is_lowercase())
 }
 
 fn digits(s: &str) -> usize {
@@ -151,8 +210,90 @@ fn norm_word(w: &str) -> String {
     w.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
 }
 
-/// Indices of words to redact, with the kind that matched each.
+/// Whether a word ends in a possessive `'s` (or `’s`), before any trailing punctuation.
+pub fn is_possessive(w: &str) -> bool {
+    let t: Vec<char> = w.trim_end_matches(|c: char| !c.is_alphanumeric()).chars().collect();
+    t.len() > 2 && matches!(t[t.len() - 1], 's' | 'S') && matches!(t[t.len() - 2], '\'' | '\u{2019}')
+}
+
+/// A word as compared with terms: normalised, without a possessive `'s` ("Doe's" matches "Doe").
+fn term_word(w: &str) -> String {
+    let mut n = norm_word(w);
+    if is_possessive(w) {
+        n.pop();
+    }
+    n
+}
+
+/// Hyphens that break a word at the end of a line (ASCII, Unicode hyphen, non-breaking, soft).
+const HYPHENS: [char; 4] = ['-', '\u{2010}', '\u{2011}', '\u{ad}'];
+/// What joins the parts of a compound word ("Smith-Doe", "Smith–Doe", "Doe/Smith").
+const COMPOUND: [char; 7] = ['-', '\u{2010}', '\u{2011}', '\u{ad}', '\u{2013}', '\u{2014}', '/'];
+
+/// Whether `w` ends a line with a word hyphenated onto the next line's first word `next`
+/// ("Whit-" / "field"), as a text extractor or OCR reads "Whitfield".
+pub fn wraps(w: &PageWord, next: &PageWord) -> bool {
+    let t = w.text.trim_end_matches(HYPHENS);
+    next.line != w.line
+        && t.len() < w.text.len()
+        && w.text.len() - t.len() <= 3
+        && t.ends_with(char::is_alphabetic)
+        && next.text.starts_with(char::is_lowercase)
+}
+
+/// The word a hyphenated line break splits: "Whit-" and "field" give "Whitfield".
+pub fn unwrap_pair(first: &str, next: &str) -> String {
+    format!("{}{}", first.trim_end_matches(HYPHENS), next)
+}
+
+/// Indices of words to redact, with the kind that matched each (`term` for the user's terms).
+#[cfg(test)]
 pub fn detect(words: &[PageWord], kinds: &[String], terms: &[String]) -> Vec<(usize, String)> {
+    let typed: Vec<(String, String)> = terms.iter().map(|t| (t.clone(), "term".to_string())).collect();
+    detect_typed(words, kinds, &typed)
+}
+
+/// Words that introduce an account number ("Account No. 1234-5678", "Acct: XXXX4821"), matched
+/// as whole words only.
+const ACCOUNT_CUES: &[&str] = &["account", "acct", "a/c"];
+/// Words that may stand between the cue and the number ("Account No.", "Acct #", "Account Number").
+const ACCOUNT_FILLERS: &[&str] = &["no", "no.", "#", "number", "nr", "nr."];
+
+/// A cue word, compared without the punctuation around it ("Account:" is a cue).
+fn cue_word(w: &str, list: &[&str]) -> bool {
+    let t = w.trim_matches(|c: char| matches!(c, ':' | ',' | ';' | '(' | ')')).to_lowercase();
+    list.contains(&t.as_str()) || list.contains(&t.trim_end_matches('.'))
+}
+
+fn is_currency(c: char) -> bool {
+    matches!(c, '$' | '€' | '£' | '¥' | '₹' | '₽' | '¢' | '₩' | '₪' | '₺' | '฿')
+}
+
+fn is_account_number(w: &str) -> bool {
+    if w.starts_with(is_currency) {
+        return false;
+    }
+    let w = trim_punct(w);
+    let masked = w.chars().filter(|c| matches!(c, 'X' | 'x' | '*' | '#')).count();
+    let d = digits(w);
+    // No decimal point or thousands separator (amounts), and enough digits to identify an
+    // account: six, or three after a mask ("XXXX4821").
+    let enough = d >= 6 || (masked >= 3 && d >= 3);
+    enough
+        && (d + masked) <= 24
+        && !w.contains(['.', ','])
+        && w.chars().all(|c| c.is_ascii_digit() || matches!(c, '-' | 'X' | 'x' | '*' | '#' | ' '))
+        && !is_date(w)
+}
+
+/// Like [`detect`], with each term carrying its own kind (person, household, firm, address, term).
+pub fn detect_typed(words: &[PageWord], kinds: &[String], terms: &[(String, String)]) -> Vec<(usize, String)> {
+    let terms: Vec<Term> = terms.iter().map(|(t, k)| Term::new(t, k)).collect();
+    detect_terms(words, kinds, &terms)
+}
+
+/// Like [`detect_typed`], with [`Term`]s (some of them matched only when capitalised).
+pub fn detect_terms(words: &[PageWord], kinds: &[String], terms: &[Term]) -> Vec<(usize, String)> {
     let on = |k: &str| kinds.iter().any(|x| x == k);
     let mut hits: BTreeMap<usize, String> = BTreeMap::new();
     let mark = |range: std::ops::Range<usize>, kind: &str, hits: &mut BTreeMap<usize, String>| {
@@ -161,15 +302,66 @@ pub fn detect(words: &[PageWord], kinds: &[String], terms: &[String]) -> Vec<(us
         }
     };
     // Terms first: the user's own names, companies, addresses (case and punctuation ignored).
-    let normed: Vec<String> = words.iter().map(|w| norm_word(&w.text)).collect();
+    // Words as compared with terms. A word hyphenated at the end of a line is joined with the
+    // first word of the next ("Whit-" / "field" is "Whitfield"), as the final check reads it.
+    let mut toks: Vec<(String, Vec<usize>)> = Vec::new();
+    let mut i = 0;
+    while i < words.len() {
+        let t = words[i].text.as_str();
+        if i + 1 < words.len() && wraps(&words[i], &words[i + 1]) {
+            toks.push((term_word(&unwrap_pair(t, &words[i + 1].text)), vec![i, i + 1]));
+            i += 2;
+        } else {
+            toks.push((term_word(t), vec![i]));
+            i += 1;
+        }
+    }
+    let normed: Vec<&str> = toks.iter().map(|(n, _)| n.as_str()).collect();
+    // Longest terms first, so "Doe Family Trust" is one household, not a person plus two words.
+    let mut terms: Vec<&Term> = terms.iter().collect();
+    terms.sort_by_key(|t| std::cmp::Reverse(t.text.split_whitespace().count()));
     for term in terms {
-        let tw: Vec<String> = term.split_whitespace().map(norm_word).filter(|w| !w.is_empty()).collect();
+        let tw: Vec<String> = term.text.split_whitespace().map(norm_word).filter(|w| !w.is_empty()).collect();
         if tw.is_empty() {
             continue;
         }
         for start in 0..normed.len() {
-            if start + tw.len() <= normed.len() && normed[start..start + tw.len()] == tw[..] {
-                mark(start..start + tw.len(), "term", &mut hits);
+            let first = &words[toks[start].1[0]].text;
+            let whole = start + tw.len() <= normed.len()
+                && normed[start..start + tw.len()].iter().zip(&tw).all(|(a, b)| *a == b.as_str())
+                && (!term.cased || cased_ok(first));
+            // A one-word term inside a hyphenated word ("Doe" in "Smith-Doe"): the whole word goes.
+            let part = !whole
+                && tw.len() == 1
+                && toks[start].1.len() == 1
+                && first.contains(COMPOUND)
+                && first.split(COMPOUND).any(|p| term_word(p) == tw[0] && (!term.cased || cased_ok(p)));
+            if whole || part {
+                let n = if whole { tw.len() } else { 1 };
+                for (_, idx) in &toks[start..start + n] {
+                    for &w in idx {
+                        mark(w..w + 1, &term.kind, &mut hits);
+                    }
+                }
+            }
+        }
+    }
+    // Account numbers: a number shaped like one, right after a cue word ("Account", "Acct",
+    // "A/C"), with at most a "No." / "#" / "Number" between them.
+    if on("account") {
+        for (i, w) in words.iter().enumerate() {
+            if hits.contains_key(&i) || !is_account_number(&w.text) || is_ssn(&w.text) || i == 0 {
+                continue;
+            }
+            if words[i - 1].text.chars().all(is_currency) {
+                continue;
+            }
+            let mut j = i - 1;
+            if cue_word(&words[j].text, ACCOUNT_FILLERS) && j > 0 {
+                j -= 1;
+            }
+            if cue_word(&words[j].text, ACCOUNT_CUES) {
+                mark(i..i + 1, "account", &mut hits);
             }
         }
     }
@@ -188,8 +380,10 @@ pub fn detect(words: &[PageWord], kinds: &[String], terms: &[String]) -> Vec<(us
         }
     }
     // Multi-word numbers: card numbers (Luhn) and phone numbers, as runs of digit-and-separator
-    // words; IBANs printed in groups of four.
+    // words; IBANs printed in groups of four. A run never crosses a line, nor a word ending in
+    // `,` `;` or `:` ("114, 116, 119" is a list, not a phone number).
     let numberish = |w: &PageWord| phoneish(trim_punct(&w.text)) || w.text.starts_with('(');
+    let continues = |j: usize| words[j].line == words[j - 1].line && !words[j - 1].text.ends_with([',', ';', ':']);
     // Cards first, from every start word and every window length: a line number before the card or
     // its expiry date after it must not hide it inside a longer run.
     let mut carded = vec![false; words.len()];
@@ -198,7 +392,7 @@ pub fn detect(words: &[PageWord], kinds: &[String], terms: &[String]) -> Vec<(us
             let mut joined = String::new();
             let mut end = None;
             for (j, w) in words.iter().enumerate().skip(start).take(6) {
-                if !numberish(w) {
+                if !numberish(w) || (j > start && !continues(j)) {
                     break;
                 }
                 joined.push_str(trim_punct(&w.text));
@@ -220,7 +414,7 @@ pub fn detect(words: &[PageWord], kinds: &[String], terms: &[String]) -> Vec<(us
         }
         let mut j = i;
         let mut joined = String::new();
-        while j < words.len() && !carded[j] && numberish(&words[j]) && j - i < 6 {
+        while j < words.len() && !carded[j] && numberish(&words[j]) && j - i < 6 && (j == i || continues(j)) {
             joined.push_str(trim_punct(&words[j].text));
             j += 1;
         }
@@ -238,6 +432,9 @@ pub fn detect(words: &[PageWord], kinds: &[String], terms: &[String]) -> Vec<(us
         for start in 0..words.len() {
             let mut joined = String::new();
             for (end, w) in words.iter().enumerate().skip(start).take(9) {
+                if end > start && !continues(end) {
+                    break;
+                }
                 joined.push_str(trim_punct(&w.text));
                 if end > start && is_iban(&joined) {
                     mark(start..end + 1, "iban", &mut hits);
@@ -349,9 +546,54 @@ pub fn png_image(data: &[u8]) -> Result<PageImage, String> {
     Ok(PageImage::Png { idat, width: w, height: h, components })
 }
 
-/// An image-only PDF: one page per image, each image drawn full-page at `dpi`, black rectangles
+/// Something painted over a page image: a black box (redact), or a white box with a fake value
+/// drawn on it (replace).
+#[derive(Debug, Clone)]
+pub struct Mark {
+    pub bbox: core::BBox,
+    pub text: Option<String>,
+    /// For text: font size and baseline as fractions of the page height (estimated from the
+    /// original word's shape); without them they are guessed from the box.
+    pub em: Option<f64>,
+    pub baseline: Option<f64>,
+    /// Text that does not run left to right on the page: where its first character's baseline
+    /// starts (fractions of the page) and its direction (unit vector, y down).
+    pub rot: Option<Rot>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Rot {
+    pub x: f64,
+    pub y: f64,
+    pub dx: f64,
+    pub dy: f64,
+}
+
+impl Mark {
+    pub fn black(bbox: core::BBox) -> Self {
+        Self { bbox, text: None, em: None, baseline: None, rot: None }
+    }
+}
+
+fn pdf_string(s: &str) -> String {
+    let mut out = String::from("(");
+    for c in s.chars() {
+        match c {
+            '(' | ')' | '\\' => {
+                out.push('\\');
+                out.push(c);
+            }
+            c if c.is_ascii() && !c.is_ascii_control() => out.push(c),
+            _ => out.push('?'),
+        }
+    }
+    out.push(')');
+    out
+}
+
+/// An image-only PDF: one page per image, each image drawn full-page at `dpi`, with the marks
 /// (normalised boxes) painted over it.
-pub fn write_pdf(pages: &[(PageImage, Vec<core::BBox>)], dpi: u32) -> Vec<u8> {
+pub fn write_pdf(pages: &[(PageImage, Vec<Mark>)], dpi: u32) -> Vec<u8> {
     let mut out: Vec<u8> = b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n".to_vec();
     let mut offsets: Vec<usize> = Vec::new();
     let n = pages.len();
@@ -375,25 +617,56 @@ pub fn write_pdf(pages: &[(PageImage, Vec<core::BBox>)], dpi: u32) -> Vec<u8> {
             &mut out,
             &mut offsets,
             format!(
-                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {pw:.2} {ph:.2}] /Resources << /XObject << /Im0 {} 0 R >> >> /Contents {} 0 R >>",
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {pw:.2} {ph:.2}] /Resources << /XObject << /Im0 {} 0 R >> /Font << /F1 {} 0 R >> >> /Contents {} 0 R >>",
                 id + 2,
+                page_id(n),
                 id + 1
             )
             .as_bytes(),
         );
-        let mut content = format!("q {pw:.2} 0 0 {ph:.2} 0 0 cm /Im0 Do Q\n0 g\n");
-        for b in boxes {
+        let mut content = format!("q {pw:.2} 0 0 {ph:.2} 0 0 cm /Im0 Do Q\n");
+        for m in boxes {
+            let b = &m.bbox;
             // Pad each box a little: OCR boxes hug the glyphs.
             let pad = 0.003;
             let (x0, x1) = ((b.x0 - pad).max(0.0), (b.x1 + pad).min(1.0));
             let (y0, y1) = ((b.y0 - pad).max(0.0), (b.y1 + pad).min(1.0));
-            content.push_str(&format!(
-                "{:.2} {:.2} {:.2} {:.2} re f\n",
-                x0 * pw,
-                (1.0 - y1) * ph,
-                (x1 - x0) * pw,
-                (y1 - y0) * ph
-            ));
+            let (bx, by, bw, bh) = (x0 * pw, (1.0 - y1) * ph, (x1 - x0) * pw, (y1 - y0) * ph);
+            match &m.text {
+                None => content.push_str(&format!("0 g {bx:.2} {by:.2} {bw:.2} {bh:.2} re f\n")),
+                Some(text) if m.rot.is_some() => {
+                    // Text along another direction: white it out, then write the fake along the
+                    // same direction from the same starting point.
+                    content.push_str(&format!("1 g {bx:.2} {by:.2} {bw:.2} {bh:.2} re f\n"));
+                    let r = m.rot.unwrap_or(Rot { x: b.x0, y: b.y1, dx: 1.0, dy: 0.0 });
+                    let size = m.em.map_or(10.0, |em| em * ph).max(1.0);
+                    let natural = 0.52 * size * text.chars().count().max(1) as f64;
+                    let length = (r.dx * (b.x1 - b.x0) * pw).abs() + (r.dy * (b.y1 - b.y0) * ph).abs();
+                    let tz = (100.0 * length / natural).clamp(60.0, 140.0);
+                    let (c, s) = (r.dx, -r.dy);
+                    content.push_str(&format!(
+                        "0 g BT /F1 {size:.2} Tf {tz:.1} Tz {c:.4} {s:.4} {:.4} {c:.4} {:.2} {:.2} Tm {} Tj ET\n",
+                        -s,
+                        r.x * pw,
+                        (1.0 - r.y) * ph,
+                        pdf_string(text)
+                    ));
+                }
+                Some(text) => {
+                    // White out the original, then write the fake to fit the same box.
+                    content.push_str(&format!("1 g {bx:.2} {by:.2} {bw:.2} {bh:.2} re f\n"));
+                    let size = m.em.map_or((b.y1 - b.y0) * ph * 0.82, |em| em * ph).max(1.0);
+                    // Helvetica averages about half an em per character.
+                    let natural = 0.52 * size * text.chars().count().max(1) as f64;
+                    let tz = (100.0 * (b.x1 - b.x0) * pw / natural).clamp(60.0, 140.0);
+                    let base = m.baseline.map_or((1.0 - b.y1) * ph + (b.y1 - b.y0) * ph * 0.2, |y| (1.0 - y) * ph);
+                    content.push_str(&format!(
+                        "0 g BT /F1 {size:.2} Tf {tz:.1} Tz {:.2} {base:.2} Td {} Tj ET\n",
+                        b.x0 * pw,
+                        pdf_string(text)
+                    ));
+                }
+            }
         }
         let mut body = format!("<< /Length {} >>\nstream\n", content.len()).into_bytes();
         body.extend_from_slice(content.as_bytes());
@@ -422,6 +695,8 @@ pub fn write_pdf(pages: &[(PageImage, Vec<core::BBox>)], dpi: u32) -> Vec<u8> {
         body.extend_from_slice(b"\nendstream");
         obj(&mut out, &mut offsets, &body);
     }
+    // Shared by every page's fake values (a standard font: nothing embedded).
+    obj(&mut out, &mut offsets, b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>");
     let xref = out.len();
     out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", offsets.len() + 1).as_bytes());
     for o in &offsets {
@@ -436,9 +711,12 @@ pub fn write_pdf(pages: &[(PageImage, Vec<core::BBox>)], dpi: u32) -> Vec<u8> {
 // ---- the run -------------------------------------------------------------------------------------
 
 /// Render a PDF's pages to JPEG files in `scratch` with `pdftoppm`; returns them in page order.
-async fn render_pdf(path: &Path, scratch: &Path, dpi: u32) -> Result<Vec<PathBuf>, String> {
+/// Pages are cut to their crop box, the part a viewer shows: anything drawn outside it is not
+/// carried into an image copy.
+pub(super) async fn render_pdf(path: &Path, scratch: &Path, dpi: u32) -> Result<Vec<PathBuf>, String> {
     let cmd = std::env::var("PDFTOPPM_CMD").unwrap_or_else(|_| "pdftoppm".into());
     let out = tokio::process::Command::new(&cmd)
+        .arg("-cropbox")
         .arg("-r")
         .arg(dpi.to_string())
         .arg("-jpeg")
@@ -467,7 +745,7 @@ async fn render_pdf(path: &Path, scratch: &Path, dpi: u32) -> Result<Vec<PathBuf
 }
 
 /// Word boxes on one page image, from the local Tesseract engine.
-async fn page_words(image: &Path) -> Result<Vec<PageWord>, String> {
+pub(super) async fn page_words(image: &Path) -> Result<Vec<PageWord>, String> {
     let req = DocumentRequest::from_path(image).model("tesseract/default").timeout_secs(300.0);
     let resp = core::ocr(req).await.map_err(|e| {
         if e.message.contains("No such file") || e.message.contains("not found") || e.message.contains("cannot run") {
@@ -476,101 +754,209 @@ async fn page_words(image: &Path) -> Result<Vec<PageWord>, String> {
             e.to_string()
         }
     })?;
-    Ok(resp
+    let mut words: Vec<PageWord> = resp
         .pages
         .into_iter()
         .flat_map(|p| p.words)
-        .filter_map(|w| w.bbox.map(|bbox| PageWord { text: w.text, bbox }))
-        .collect())
+        .filter_map(|w| w.bbox.map(|bbox| PageWord { text: w.text, bbox, line: 0 }))
+        .collect();
+    number_lines(&mut words);
+    Ok(words)
 }
 
-fn output_name(id: &str) -> String {
-    if id.to_ascii_lowercase().ends_with(".pdf") {
-        id.to_string()
-    } else {
-        format!("{id}.pdf")
+/// OCR words come in reading order without line numbers: a word starts a new line when it is
+/// not level with the one before it, or starts to its left.
+pub(super) fn number_lines(words: &mut [PageWord]) {
+    let mut line = 0;
+    for i in 1..words.len() {
+        let (p, w) = (&words[i - 1].bbox, &words[i].bbox);
+        let mid = (w.y0 + w.y1) / 2.0;
+        if mid < p.y0 || mid > p.y1 || w.x0 < p.x0 {
+            line += 1;
+        }
+        words[i].line = line;
     }
+}
+
+/// A private scratch folder (0700 on unix), removed when dropped, on every path out.
+pub(super) struct Scratch(PathBuf);
+
+impl Scratch {
+    pub(super) fn new(tag: &str) -> Result<Self, String> {
+        let path = std::env::temp_dir().join(format!("puffinparse-{tag}-{}", uuid::Uuid::new_v4().simple()));
+        let mut b = std::fs::DirBuilder::new();
+        b.recursive(true);
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
+        b.create(&path).map_err(|e| format!("cannot create a scratch folder: {e}"))?;
+        Ok(Self(path))
+    }
+
+    pub(super) fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Copies get neutral names (`doc-0001.pdf`) so a file name never carries personal data; the
+/// original-to-neutral table stays in the output's private state folder.
+const DOCUMENTS_FILE: &str = "documents.json";
+
+fn load_documents(out: &Path) -> BTreeMap<String, String> {
+    std::fs::read_to_string(out.join(replace::STATE_DIR).join(DOCUMENTS_FILE))
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default()
+}
+
+fn neutral_ids(docs: &[DatasetDoc], known: &mut BTreeMap<String, String>) {
+    let mut next =
+        known.values().filter_map(|v| v.strip_prefix("doc-").and_then(|n| n.parse::<usize>().ok())).max().unwrap_or(0);
+    for d in docs {
+        if !known.contains_key(&d.id) {
+            next += 1;
+            known.insert(d.id.clone(), format!("doc-{next:04}"));
+        }
+    }
+}
+
+/// An error message with the document's original path and name replaced by its neutral id.
+fn neutral_error(e: &str, root: &Path, doc: &DatasetDoc, neutral: &str) -> String {
+    let mut e = e.replace(&root.join(&doc.id).display().to_string(), neutral).replace(&doc.id, neutral);
+    if let Some(name) = Path::new(&doc.id).file_name().map(|n| n.to_string_lossy().into_owned()) {
+        if name.len() > 2 {
+            e = e.replace(&name, neutral);
+        }
+    }
+    e
+}
+
+/// With `--update`, copies from an earlier run of documents this run did not write (removed
+/// from the dataset, or written under the original names by an older version) are deleted.
+fn remove_stale(dir: &Path, keep: &std::collections::BTreeSet<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for e in entries.flatten() {
+        let path = e.path();
+        let name = e.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') || keep.contains(&path) {
+            continue;
+        }
+        if path.is_dir() {
+            remove_stale(&path, keep);
+            let _ = std::fs::remove_dir(&path);
+        } else if [".pdf", ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".webp", ".answers.json"]
+            .iter()
+            .any(|x| name.to_ascii_lowercase().ends_with(x))
+        {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+}
+
+/// Each page of a document as an image file plus its decoded header, and the resolution used.
+pub(super) async fn page_images(
+    doc: &DatasetDoc,
+    path: &Path,
+    scratch: &Path,
+    dpi: u32,
+) -> Result<(Vec<(PathBuf, PageImage)>, u32), String> {
+    let out = match doc.kind.as_str() {
+        "pdf" => {
+            let mut v = Vec::new();
+            for f in render_pdf(path, scratch, dpi).await? {
+                let data = std::fs::read(&f).map_err(|e| e.to_string())?;
+                let (width, height) = jpeg_size(&data).ok_or("pdftoppm wrote an unreadable JPEG")?;
+                let components = jpeg_components(&data);
+                v.push((f, PageImage::Jpeg { data, width, height, components }));
+            }
+            (v, dpi)
+        }
+        "jpg" | "jpeg" => {
+            let data = std::fs::read(path).map_err(|e| e.to_string())?;
+            let (width, height) = jpeg_size(&data).ok_or("unsupported JPEG (CMYK or damaged)")?;
+            let components = jpeg_components(&data);
+            (vec![(path.to_path_buf(), PageImage::Jpeg { data, width, height, components })], 150)
+        }
+        "png" => {
+            let data = std::fs::read(path).map_err(|e| e.to_string())?;
+            (vec![(path.to_path_buf(), png_image(&data)?)], 150)
+        }
+        other => return Err(format!(".{other} files are not supported; convert to PDF first")),
+    };
+    if out.0.is_empty() {
+        return Err("no pages rendered".into());
+    }
+    Ok(out)
+}
+
+/// Write the marked pages to `dest` as an image-only PDF with the marks burned into the pixels:
+/// drawn over the original image, they would leave that image (and a source JPEG's metadata) in
+/// the file for anyone who extracts it.
+pub(super) async fn flatten(
+    pages: &[(PageImage, Vec<Mark>)],
+    dpi: u32,
+    dest: &Path,
+    scratch: &Path,
+) -> Result<(), String> {
+    let marked = scratch.join("marked.pdf");
+    std::fs::write(&marked, write_pdf(pages, dpi)).map_err(|e| e.to_string())?;
+    let flat_dir = scratch.join("flat");
+    std::fs::create_dir_all(&flat_dir).map_err(|e| e.to_string())?;
+    let mut flat = Vec::new();
+    for f in render_pdf(&marked, &flat_dir, dpi).await? {
+        let data = std::fs::read(&f).map_err(|e| e.to_string())?;
+        let (width, height) = jpeg_size(&data).ok_or("pdftoppm wrote an unreadable JPEG")?;
+        let components = jpeg_components(&data);
+        flat.push((PageImage::Jpeg { data, width, height, components }, Vec::new()));
+    }
+    if flat.len() != pages.len() {
+        return Err("flattening the marked pages lost a page".into());
+    }
+    if let Some(parent) = dest.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(dest, write_pdf(&flat, dpi)).map_err(|e| format!("cannot write {}: {e}", dest.display()))
 }
 
 async fn anonymize_doc(
     root: &Path,
-    out_root: &Path,
+    dest: &Path,
     doc: &DatasetDoc,
     kinds: &[String],
-    terms: &[String],
+    terms: &[(String, String)],
     dpi: u32,
-) -> Result<DocReport, String> {
+) -> Result<(usize, BTreeMap<String, usize>), String> {
     let path = root.join(&doc.id);
-    let scratch = std::env::temp_dir().join(format!("puffinparse-anon-{}", uuid::Uuid::new_v4().simple()));
-    std::fs::create_dir_all(&scratch).map_err(|e| e.to_string())?;
+    let scratch = Scratch::new("anon")?;
+    let scratch = scratch.path();
     let result = async {
-        let (images, page_dpi): (Vec<(PathBuf, PageImage)>, u32) = match doc.kind.as_str() {
-            "pdf" => {
-                let mut v = Vec::new();
-                for f in render_pdf(&path, &scratch, dpi).await? {
-                    let data = std::fs::read(&f).map_err(|e| e.to_string())?;
-                    let (width, height) = jpeg_size(&data).ok_or("pdftoppm wrote an unreadable JPEG")?;
-                    let components = jpeg_components(&data);
-                    v.push((f, PageImage::Jpeg { data, width, height, components }));
-                }
-                (v, dpi)
-            }
-            "jpg" | "jpeg" => {
-                let data = std::fs::read(&path).map_err(|e| e.to_string())?;
-                let (width, height) = jpeg_size(&data).ok_or("unsupported JPEG (CMYK or damaged)")?;
-                let components = jpeg_components(&data);
-                (vec![(path.clone(), PageImage::Jpeg { data, width, height, components })], 150)
-            }
-            "png" => {
-                let data = std::fs::read(&path).map_err(|e| e.to_string())?;
-                (vec![(path.clone(), png_image(&data)?)], 150)
-            }
-            other => return Err(format!(".{other} files are not supported; convert to PDF first")),
-        };
-        if images.is_empty() {
-            return Err("no pages rendered".into());
-        }
+        let (images, page_dpi) = page_images(doc, &path, scratch, dpi).await?;
         let mut pages = Vec::new();
         let mut redactions: BTreeMap<String, usize> = BTreeMap::new();
         for (file, img) in images {
             let words = page_words(&file).await?;
-            let hits = detect(&words, kinds, terms);
+            let hits = detect_typed(&words, kinds, terms);
             let boxes = hits
                 .iter()
                 .map(|(i, kind)| {
                     *redactions.entry(kind.clone()).or_insert(0) += 1;
-                    words[*i].bbox
+                    Mark::black(words[*i].bbox)
                 })
                 .collect();
             pages.push((img, boxes));
         }
-        let name = output_name(&doc.id);
-        let dest = out_root.join(&name);
-        if let Some(parent) = dest.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        }
-        // Burn the boxes into the pixels: drawn over the original image, they would leave that image
-        // (and a source JPEG's metadata) in the file for anyone who extracts it.
-        let boxed = scratch.join("boxed.pdf");
-        std::fs::write(&boxed, write_pdf(&pages, page_dpi)).map_err(|e| e.to_string())?;
-        let flat_dir = scratch.join("flat");
-        std::fs::create_dir_all(&flat_dir).map_err(|e| e.to_string())?;
-        let mut flat = Vec::new();
-        for f in render_pdf(&boxed, &flat_dir, page_dpi).await? {
-            let data = std::fs::read(&f).map_err(|e| e.to_string())?;
-            let (width, height) = jpeg_size(&data).ok_or("pdftoppm wrote an unreadable JPEG")?;
-            let components = jpeg_components(&data);
-            flat.push((PageImage::Jpeg { data, width, height, components }, Vec::new()));
-        }
-        if flat.len() != pages.len() {
-            return Err("flattening the redacted pages lost a page".into());
-        }
-        std::fs::write(&dest, write_pdf(&flat, page_dpi))
-            .map_err(|e| format!("cannot write {}: {e}", dest.display()))?;
-        Ok(DocReport { id: doc.id.clone(), output: Some(name), pages: pages.len(), redactions, skipped: None })
+        flatten(&pages, page_dpi, dest, scratch).await?;
+        Ok((pages.len(), redactions))
     }
     .await;
-    let _ = std::fs::remove_dir_all(&scratch);
+    if result.is_err() {
+        let _ = std::fs::remove_file(dest);
+    }
     result
 }
 
@@ -586,49 +972,174 @@ pub async fn anonymize(dataset_path: &Path, out: &Path, opts: &Options) -> Resul
         }
         opts.kinds.clone()
     };
+    let terms_file = match &opts.terms_file {
+        Some(p) => Some(replace::TermsFile::load(p)?),
+        None => None,
+    };
+    if opts.update && opts.mode != Mode::Replace {
+        return Err("--update only applies to --mode replace".into());
+    }
     std::fs::create_dir_all(out).map_err(|e| format!("cannot create {}: {e}", out.display()))?;
     let out_root = std::fs::canonicalize(out).map_err(|e| e.to_string())?;
     if out_root.starts_with(&ds.root) || ds.root.starts_with(&out_root) {
         return Err("the output folder must be outside the dataset folder (and not contain it)".into());
     }
-    if std::fs::read_dir(&out_root).map(|mut d| d.next().is_some()).unwrap_or(false) {
-        return Err(format!("{} is not empty; pick a new folder", out_root.display()));
+    let has_state = out_root.join(replace::STATE_DIR).join("key").exists();
+    if !opts.update && std::fs::read_dir(&out_root).map(|mut d| d.next().is_some()).unwrap_or(false) {
+        return Err(if has_state {
+            format!(
+                "{} holds an earlier replace run; pass update=true (--update) to redo it with the same fakes, or pick a new folder",
+                out_root.display()
+            )
+        } else {
+            format!("{} is not empty; pick a new folder", out_root.display())
+        });
     }
     let dpi = opts.dpi.clamp(72, 400);
+    let base_terms: Vec<(String, String)> = opts.terms.iter().map(|t| (t.clone(), "term".to_string())).collect();
+    let doc_terms = |id: &str| {
+        let mut terms = base_terms.clone();
+        if let Some(f) = &terms_file {
+            terms.extend(f.for_doc(id));
+        }
+        terms
+    };
+    let mut faker = match opts.mode {
+        Mode::Replace => {
+            let mut f = fake::Faker::new(replace::key(&out_root, opts.update)?);
+            // Every term of the run, so no fake is ever one of their real name words.
+            let mut all = base_terms.clone();
+            for d in &ds.docs {
+                all.extend(doc_terms(&d.id));
+            }
+            f.register_terms(&all);
+            if opts.update {
+                f.load_state(replace::load_faker_state(&out_root));
+            }
+            Some(f)
+        }
+        Mode::Redact => None,
+    };
+    replace::state_dir(&out_root)?;
+    let mut names = if opts.update { load_documents(&out_root) } else { BTreeMap::new() };
+    neutral_ids(&ds.docs, &mut names);
+    replace::write_private(&out_root.join(replace::STATE_DIR).join(DOCUMENTS_FILE), &names)?;
     let mut docs = Vec::new();
     let mut totals: BTreeMap<String, usize> = BTreeMap::new();
+    let mut mapping: Vec<(String, String, String, String)> = Vec::new();
+    let mut written = std::collections::BTreeSet::new();
     for doc in &ds.docs {
-        match anonymize_doc(&ds.root, &out_root, doc, &kinds, &opts.terms, dpi).await {
+        let id = names.get(&doc.id).cloned().unwrap_or_else(|| "doc".into());
+        let name = format!("{id}.pdf");
+        let dest = out_root.join(&name);
+        let terms = doc_terms(&doc.id);
+        let result = match faker.as_mut() {
+            None => anonymize_doc(&ds.root, &dest, doc, &kinds, &terms, dpi).await.map(|(pages, redactions)| {
+                DocReport { id: id.clone(), output: Some(name.clone()), pages, redactions, ..Default::default() }
+            }),
+            Some(faker) => {
+                let terms = replace::expand(&terms);
+                let job = replace::Job { kinds: &kinds, terms: &terms, dpi };
+                replace::replace_doc(&ds.root, &dest, doc, &job, faker).await.map(|r| {
+                    mapping.extend(
+                        r.mapping.iter().map(|(k, real, f)| (doc.id.clone(), k.clone(), real.clone(), f.clone())),
+                    );
+                    DocReport {
+                        id: id.clone(),
+                        output: Some(name.clone()),
+                        pages: r.pages,
+                        redactions: r.counts,
+                        route: Some(r.route.to_string()),
+                        answers: Some(r.answers),
+                        verified: Some(true),
+                        skipped: None,
+                    }
+                })
+            }
+        };
+        match result {
             Ok(r) => {
                 for (k, n) in &r.redactions {
                     *totals.entry(k.clone()).or_insert(0) += n;
                 }
+                written.insert(dest.clone());
+                written.insert(PathBuf::from(format!("{}.answers.json", dest.display())));
                 docs.push(r);
             }
             Err(e) => {
+                // No copy may stay behind for a document that failed, even one from an earlier run.
+                let _ = std::fs::remove_file(&dest);
+                let _ = std::fs::remove_file(format!("{}.answers.json", dest.display()));
                 // A missing engine fails every document the same way: stop at the first.
-                if e.contains("needs Tesseract") || e.contains("install poppler") {
-                    return Err(e);
+                if e.contains("needs Tesseract") || e.contains("install poppler") || e.contains("mupdf-tools") {
+                    // An update that stops here must not leave the earlier run's copies, made
+                    // before any newly added term, next to the new ones.
+                    if opts.update {
+                        remove_stale(&out_root, &written);
+                    }
+                    return Err(if opts.mode == Mode::Replace && e.contains("mupdf-tools") {
+                        format!("{e}. Or use mode redact (black boxes, image-only copies), which does not need MuPDF.")
+                    } else {
+                        e
+                    });
                 }
-                docs.push(DocReport { id: doc.id.clone(), skipped: Some(e), ..Default::default() })
+                let verified = e.starts_with(replace::VERIFY_FAILED).then_some(false);
+                let skipped = neutral_error(&e, &ds.root, doc, &id);
+                docs.push(DocReport { id: id.clone(), skipped: Some(skipped), verified, ..Default::default() })
             }
         }
     }
+    if opts.update {
+        remove_stale(&out_root, &written);
+    }
+    if let Some(f) = &faker {
+        replace::write_mapping(&out_root, &mapping)?;
+        replace::save_faker_state(&out_root, &f.state())?;
+    }
+    let failed_checks = docs.iter().filter(|d| d.verified == Some(false)).count();
+    let mut notes = match opts.mode {
+        Mode::Redact => vec![
+            "Detection is pattern-based (and term-based): look at a few redacted pages before treating the copy as \
+             anonymous. The copies are image-only PDFs, so providers read them by OCR."
+                .to_string(),
+        ],
+        Mode::Replace => vec![
+            "Personal data was replaced with consistent fake values: digital PDFs keep their text layer (route \
+             `text`); scans, pages with an invisible OCR layer, large images, rotated pages or text, and optional \
+             layers were OCR'd and flattened (route `scan`). Each copy was checked before it was kept: no replaced \
+             value or term may be readable in its text layer (including text outside the page), in OCR of its \
+             rendered pages, or in its metadata (`verified`). Each copy has an answer key (`<copy>.answers.json`) \
+             that `eval analyze` scores every model against."
+                .to_string(),
+            "Detection is pattern-based plus the terms you passed, and the check reads the rendered pages with OCR, \
+             which can misread: read a few copies (document_text) for real names, firms or addresses that are left, \
+             add them as terms and run again with update=true. Copies are named doc-0001.pdf, ...; the table of \
+             original names, the real-to-fake mapping and the key are in the output's .puffinparse-anonymize/ \
+             folder: never share that folder."
+                .to_string(),
+        ],
+    };
+    if failed_checks > 0 {
+        notes.insert(
+            0,
+            format!(
+                "{failed_checks} document(s) failed the final check (a replaced value or term was still readable) and \
+                 their copies were removed: see `skipped` per document. Add the missing terms, or use mode redact for \
+                 those documents."
+            ),
+        );
+    }
+    notes.push("Ground-truth files were not copied: they would contain the same personal data.".into());
     let report = Report {
-        source: ds.root.to_string_lossy().into_owned(),
+        mode: opts.mode,
         output: out_root.to_string_lossy().into_owned(),
         kinds,
-        terms: opts.terms.len(),
+        terms: opts.terms.len() + terms_file.as_ref().map_or(0, replace::TermsFile::count),
         documents: docs.len(),
         redacted_documents: docs.iter().filter(|d| d.output.is_some()).count(),
         redactions: totals,
         docs,
-        notes: vec![
-            "Detection is pattern-based (and term-based): look at a few redacted pages before treating the copy as \
-             anonymous. The copies are image-only PDFs, so providers read them by OCR."
-                .into(),
-            "Ground-truth files were not copied: they would contain the same personal data.".into(),
-        ],
+        notes,
     };
     let json = serde_json::to_string_pretty(&report).map_err(|e| e.to_string())? + "\n";
     std::fs::write(out_root.join(".puffinparse-redactions.json"), json).map_err(|e| e.to_string())?;
@@ -640,7 +1151,7 @@ mod tests {
     use super::*;
 
     fn w(text: &str) -> PageWord {
-        PageWord { text: text.into(), bbox: core::BBox { x0: 0.1, y0: 0.1, x1: 0.2, y1: 0.12 } }
+        PageWord { text: text.into(), bbox: core::BBox { x0: 0.1, y0: 0.1, x1: 0.2, y1: 0.12 }, line: 0 }
     }
 
     fn kinds(k: &[&str]) -> Vec<String> {
@@ -706,7 +1217,16 @@ mod tests {
         rgba[8 + 8 + 9] = 6; // colour type RGBA
         assert!(png_image(&rgba).err().unwrap().contains("transparency"));
 
-        let boxes = vec![core::BBox { x0: 0.5, y0: 0.0, x1: 1.0, y1: 1.0 }];
+        let boxes = vec![
+            Mark::black(core::BBox { x0: 0.5, y0: 0.0, x1: 1.0, y1: 1.0 }),
+            Mark {
+                bbox: core::BBox { x0: 0.1, y0: 0.1, x1: 0.3, y1: 0.15 },
+                text: Some("Laura (fake)".into()),
+                em: Some(0.06),
+                baseline: Some(0.14),
+                rot: None,
+            },
+        ];
         let pdf = write_pdf(&[(img, boxes)], 72);
         let text = String::from_utf8_lossy(&pdf);
         assert!(text.starts_with("%PDF-1.4"));
@@ -737,14 +1257,423 @@ mod tests {
     async fn refuses_an_output_inside_the_dataset() {
         let dir = crate::eval::dataset::tempdir("anon");
         std::fs::write(dir.join("a.pdf"), crate::eval::dataset::tiny_pdf(1)).unwrap();
-        let opts = Options { terms: vec![], kinds: vec![], dpi: 150 };
+        let opts = Options { dpi: 150, mode: Mode::Redact, ..Options::default() };
         let err = anonymize(&dir, &dir.join("redacted"), &opts).await.unwrap_err();
         assert!(err.contains("outside the dataset"));
         let err = anonymize(&dir, &dir.with_extension("out"), &Options { kinds: vec!["names".into()], ..opts }).await;
         assert!(err.unwrap_err().contains("unknown kind"));
     }
 
+    fn have_engines() -> bool {
+        let have = |cmd: &str, arg: &str| std::process::Command::new(cmd).arg(arg).output().is_ok();
+        let ok = have(&crate::eval::stext::mutool_cmd(), "-v")
+            && have("tesseract", "--version")
+            && have("pdftoppm", "-v")
+            && have("pdftotext", "-v");
+        if !ok {
+            eprintln!("skipped: mutool, tesseract, pdftoppm or pdftotext not installed");
+        }
+        ok
+    }
+
+    /// Build a test PDF with MuPDF: one page per `(media box, rotate, content stream)`, Helvetica
+    /// as /F1, plus Info, a note annotation and an outline entry when `meta` is given.
+    fn make_pdf(path: &Path, pages: &[(&str, u32, &str)], meta: Option<&str>) {
+        let pages_js: Vec<String> = pages
+            .iter()
+            .map(|(mb, rot, content)| format!("[{mb}, {rot}, {}]", serde_json::to_string(content).unwrap()))
+            .collect();
+        let script = format!(
+            r#"var doc = new PDFDocument();
+var font = doc.addSimpleFont(new Font("Helvetica"), "Latin");
+var res = doc.addObject({{ Font: {{ F1: font }} }});
+var pages = [{}];
+for (var i = 0; i < pages.length; i++) doc.insertPage(-1, doc.addPage(pages[i][0], pages[i][1], res, pages[i][2]));
+var meta = {};
+if (meta) {{
+  var info = doc.newDictionary(); info.put("Title", doc.newString("Statement for " + meta)); info.put("Author", doc.newString(meta));
+  doc.getTrailer().put("Info", doc.addObject(info));
+  var p = doc.loadPage(0);
+  var a = p.createAnnotation("Text"); a.setContents("Call " + meta + " back"); a.setRect([300, 700, 320, 720]); a.update();
+  var root = doc.getTrailer().get("Root");
+  var ol = doc.addObject({{ Type: "Outlines", Count: 1 }});
+  var it = doc.addObject({{ Title: doc.newString(meta + " summary"), Parent: ol, Dest: [doc.findPage(0), doc.newName("Fit")] }});
+  ol.put("First", it); ol.put("Last", it); root.put("Outlines", ol);
+}}
+doc.save({}, "");
+"#,
+            pages_js.join(", "),
+            meta.map_or("null".to_string(), |m| serde_json::to_string(m).unwrap()),
+            serde_json::to_string(&path.to_string_lossy()).unwrap()
+        );
+        let js = path.with_extension("make.js");
+        std::fs::write(&js, script).unwrap();
+        let out = std::process::Command::new(crate::eval::stext::mutool_cmd()).arg("run").arg(&js).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let _ = std::fs::remove_file(js);
+    }
+
+    const LETTER: &str = "[0, 0, 612, 792]";
+
+    fn line(y: i32, text: &str) -> String {
+        format!("BT /F1 14 Tf 72 {y} Td ({text}) Tj ET\n")
+    }
+
+    /// Everything a copy shows or holds, read independently of the anonymizer's own check:
+    /// poppler's text over a huge area, OCR of every page in four turns, the raw bytes of the
+    /// decompressed file (and as UTF-16BE), and the Info dictionary.
+    async fn everything(copy: &Path) -> String {
+        let mut all = String::new();
+        let t = std::process::Command::new("pdftotext")
+            .args(["-raw", "-x", "-50000", "-y", "-50000", "-W", "200000", "-H", "200000"])
+            .arg(copy)
+            .arg("-")
+            .output()
+            .unwrap();
+        all.push_str(&String::from_utf8_lossy(&t.stdout));
+        let dir = copy.with_extension("everything");
+        std::fs::create_dir_all(&dir).unwrap();
+        for angle in [0, 90, 180, 270] {
+            let img = dir.join(format!("p{angle}-%d.png"));
+            let out = std::process::Command::new(crate::eval::stext::mutool_cmd())
+                .args(["draw", "-q", "-r", "150", "-R", &angle.to_string(), "-o"])
+                .arg(&img)
+                .arg(copy)
+                .output()
+                .unwrap();
+            assert!(out.status.success());
+        }
+        for e in std::fs::read_dir(&dir).unwrap().flatten() {
+            for w in page_words(&e.path()).await.unwrap() {
+                all.push(' ');
+                all.push_str(&w.text);
+            }
+        }
+        let dump = dir.join("dump.pdf");
+        let out = std::process::Command::new(crate::eval::stext::mutool_cmd())
+            .args(["clean", "-d"])
+            .arg(copy)
+            .arg(&dump)
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        let bytes = std::fs::read(&dump).unwrap();
+        // The raw file, as bytes and as UTF-16, without binary streams (compressed pixels hold
+        // any two letters by chance).
+        let mut raw = Vec::new();
+        let mut rest = &bytes[..];
+        while let Some(s) = rest.windows(7).position(|w| w == b"stream\n") {
+            raw.extend_from_slice(&rest[..s]);
+            let body = &rest[s + 7..];
+            let e = body.windows(9).position(|w| w == b"endstream").unwrap_or(body.len());
+            if body[..e].iter().filter(|c| c.is_ascii_graphic() || c.is_ascii_whitespace()).count() * 10 >= e * 9 {
+                raw.extend_from_slice(&body[..e]);
+            }
+            rest = &body[e..];
+        }
+        raw.extend_from_slice(rest);
+        all.push_str(&String::from_utf8_lossy(&raw));
+        let utf16: Vec<u16> = raw.chunks(2).map(|c| u16::from_be_bytes([c[0], *c.get(1).unwrap_or(&0)])).collect();
+        all.push_str(&String::from_utf16_lossy(&utf16));
+        all.push_str(&crate::eval::verify::pdf_text(&bytes));
+        let _ = std::fs::remove_dir_all(&dir);
+        all
+    }
+
+    /// Whether `word` occurs in `text` as a whole word, ignoring case.
+    fn has_word(text: &str, word: &str) -> bool {
+        let t = text.to_lowercase();
+        let w = word.to_lowercase();
+        t.match_indices(&w).any(|(i, _)| {
+            let before = t[..i].chars().next_back().map_or(true, |c| !c.is_alphanumeric());
+            let after = t[i + w.len()..].chars().next().map_or(true, |c| !c.is_alphanumeric());
+            before && after
+        })
+    }
+
+    /// A test document: file name, pages (media box, rotate, content) and optional metadata name.
+    type TestDoc<'a> = (&'a str, Vec<(&'a str, u32, String)>, Option<&'a str>);
+
+    async fn replace_run(docs: &[TestDoc<'_>], terms: &str) -> (Report, PathBuf) {
+        let dir = crate::eval::dataset::tempdir("leak");
+        for (name, pages, meta) in docs {
+            let pages: Vec<(&str, u32, &str)> = pages.iter().map(|(m, r, c)| (*m, *r, c.as_str())).collect();
+            make_pdf(&dir.join(name), &pages, *meta);
+        }
+        let terms_path = dir.with_extension("terms.json");
+        std::fs::write(&terms_path, terms).unwrap();
+        let out = dir.with_extension("out");
+        let opts = Options { dpi: 150, terms_file: Some(terms_path), ..Options::default() };
+        let report = anonymize(&dir, &out, &opts).await.unwrap();
+        (report, out)
+    }
+
+    /// Each document either has a verified copy in which none of `gone` can be read anywhere,
+    /// or failed closed: skipped, with no copy and no answer key left.
+    async fn assert_no_leak(report: &Report, out: &Path, gone: &[&str]) {
+        for d in &report.docs {
+            match &d.output {
+                Some(name) => {
+                    assert_eq!(d.verified, Some(true), "{d:?}");
+                    let all = everything(&out.join(name)).await;
+                    for g in gone {
+                        assert!(!has_word(&all, g), "{g} readable in {name} ({:?})", d.route);
+                    }
+                    let key = std::fs::read_to_string(out.join(format!("{name}.answers.json"))).unwrap();
+                    for g in gone {
+                        assert!(!has_word(&key, g), "{g} in the answer key of {name}");
+                    }
+                }
+                None => {
+                    assert!(d.skipped.is_some(), "{d:?}");
+                    assert!(!out.join(format!("{}.pdf", d.id)).exists());
+                    assert!(!out.join(format!("{}.pdf.answers.json", d.id)).exists());
+                }
+            }
+        }
+    }
+
+    /// The reviewer's leak cases, end to end: metadata, an annotation and an outline entry; text
+    /// off the page; a turned page; text turned on an upright page; an invisible OCR layer over a
+    /// scan. No copy may show the name anywhere.
+    #[tokio::test]
+    async fn no_copy_leaks_a_replaced_name_anywhere() {
+        if !have_engines() {
+            return;
+        }
+        let body = line(700, "Statement for Jane Doe, account 1234-5678")
+            + &line(670, "Loan amount: 250000.00 and total price 99.00");
+        let docs = vec![
+            ("meta.pdf", vec![(LETTER, 0, body.clone())], Some("Jane Doe")),
+            (
+                "offpage.pdf",
+                vec![(
+                    LETTER,
+                    0,
+                    line(700, "Statement for Jane Doe visible") + &line(-40, "Hidden note about Jane Doe"),
+                )],
+                None,
+            ),
+            ("turned.pdf", vec![(LETTER, 90, body.clone())], None),
+            (
+                "sideways.pdf",
+                vec![(
+                    LETTER,
+                    0,
+                    line(740, "Header line here ok") + "BT /F1 14 Tf 0 1 -1 0 300 300 Tm (Signed Jane Doe) Tj ET\n",
+                )],
+                None,
+            ),
+            ("offset.pdf", vec![("[100, 100, 712, 892]", 0, format!("1 0 0 1 100 100 cm\n{body}"))], None),
+        ];
+        let (report, out) = replace_run(&docs, r#"{"terms": [{"text": "Jane Doe", "type": "person"}]}"#).await;
+        assert_no_leak(&report, &out, &["Jane", "Doe", "1234-5678", "12345678"]).await;
+        let route = |i: usize| report.docs[i].route.clone();
+        assert_eq!(route(0).as_deref(), Some("text"), "{report:?}");
+        // Documents come in name order: meta, offpage, offset, sideways, turned.
+        assert_eq!(route(4).as_deref(), Some("scan"), "a turned page goes through OCR");
+        assert_eq!(route(3).as_deref(), Some("scan"), "turned text goes through OCR");
+        assert!(report.docs.iter().all(|d| d.verified == Some(true)), "{report:?}");
+        // Amounts next to cue words stay as they are.
+        let copy = everything(&out.join("doc-0001.pdf")).await;
+        assert!(has_word(&copy, "250000.00") && has_word(&copy, "99.00"), "{copy}");
+    }
+
+    #[tokio::test]
+    async fn an_invisible_ocr_layer_over_a_scan_goes_through_ocr() {
+        if !have_engines() {
+            return;
+        }
+        // A scan with Tesseract's invisible text layer, as scanning software makes them.
+        let dir = crate::eval::dataset::tempdir("ocrlayer");
+        let src = dir.with_extension("src.pdf");
+        make_pdf(
+            &src,
+            &[(LETTER, 0, &(line(700, "Statement for Jane Doe") + &line(660, "Phone 415 555 2671 thanks")))],
+            None,
+        );
+        let img = dir.with_extension("page");
+        let r = std::process::Command::new("pdftoppm")
+            .args(["-r", "150", "-png", "-singlefile"])
+            .arg(&src)
+            .arg(&img)
+            .output()
+            .unwrap();
+        assert!(r.status.success());
+        let r = std::process::Command::new("tesseract")
+            .arg(format!("{}.png", img.display()))
+            .arg(dir.join("scan"))
+            .arg("pdf")
+            .output()
+            .unwrap();
+        assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+        let terms = dir.with_extension("terms.json");
+        std::fs::write(&terms, r#"{"terms": [{"text": "Jane Doe", "type": "person"}]}"#).unwrap();
+        let out = dir.with_extension("out");
+        let report =
+            anonymize(&dir, &out, &Options { dpi: 150, terms_file: Some(terms), ..Options::default() }).await.unwrap();
+        assert_eq!(report.docs[0].route.as_deref(), Some("scan"), "{report:?}");
+        assert_no_leak(&report, &out, &["Jane", "Doe", "2671"]).await;
+    }
+
+    /// A digital page whose name is also printed inside a small image: the text-layer edit cannot
+    /// reach the pixels, the check sees the name by OCR, and the page is redone through OCR.
+    #[tokio::test]
+    async fn a_name_inside_an_image_sends_the_page_through_ocr() {
+        if !have_engines() {
+            return;
+        }
+        let dir = crate::eval::dataset::tempdir("inimage");
+        let stamp = dir.with_extension("stamp.pdf");
+        make_pdf(&stamp, &[("[0, 0, 300, 60]", 0, "BT /F1 20 Tf 10 20 Td (Approved by Jane Doe) Tj ET\n")], None);
+        let img = dir.with_extension("stamp");
+        let r = std::process::Command::new("pdftoppm")
+            .args(["-r", "150", "-png", "-singlefile"])
+            .arg(&stamp)
+            .arg(&img)
+            .output()
+            .unwrap();
+        assert!(r.status.success());
+        let script = format!(
+            r#"var doc = new PDFDocument();
+var font = doc.addSimpleFont(new Font("Helvetica"), "Latin");
+var image = doc.addImage(new Image({}));
+var res = doc.addObject({{ Font: {{ F1: font }}, XObject: {{ Im0: image }} }});
+var c = "BT /F1 14 Tf 72 700 Td (Statement for Jane Doe) Tj ET\nBT /F1 14 Tf 72 670 Td (Invoice total 1234.56) Tj ET\nq 200 0 0 40 72 560 cm /Im0 Do Q\n";
+doc.insertPage(-1, doc.addPage([0, 0, 612, 792], 0, res, c));
+doc.save({}, "");
+"#,
+            serde_json::to_string(&format!("{}.png", img.display())).unwrap(),
+            serde_json::to_string(&dir.join("stamped.pdf").to_string_lossy()).unwrap()
+        );
+        let js = dir.with_extension("make.js");
+        std::fs::write(&js, script).unwrap();
+        let r = std::process::Command::new(crate::eval::stext::mutool_cmd()).arg("run").arg(&js).output().unwrap();
+        assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+        let terms = dir.with_extension("terms.json");
+        std::fs::write(&terms, r#"{"terms": [{"text": "Jane Doe", "type": "person"}]}"#).unwrap();
+        let out = dir.with_extension("out");
+        let report =
+            anonymize(&dir, &out, &Options { dpi: 150, terms_file: Some(terms), ..Options::default() }).await.unwrap();
+        assert_eq!(report.docs[0].route.as_deref(), Some("scan"), "{report:?}");
+        assert_no_leak(&report, &out, &["Jane", "Doe"]).await;
+    }
+
+    /// Short and lowercase name parts, false positives, neutral names, update and clean failure.
+    #[tokio::test]
+    async fn names_numbers_and_file_names_end_to_end() {
+        if !have_engines() {
+            return;
+        }
+        let page = line(720, "Account holder: WU, JANE")
+            + &line(690, "Dear Mr. Wu, thank you.")
+            + &line(660, "Total price 99.00 for Ms. Price")
+            + &line(630, "Activity 20240115 Plan year 401000")
+            + &line(600, "Loan amount: 250000.00");
+        let docs = vec![("jane-wu-statement.pdf", vec![(LETTER, 0, page)], None)];
+        let terms = r#"{"terms": [{"text": "Jane Wu", "type": "person"}, {"text": "Jane Price", "type": "person"}]}"#;
+        let (report, out) = replace_run(&docs, terms).await;
+        assert_no_leak(&report, &out, &["Jane", "Wu"]).await;
+        let d = &report.docs[0];
+        assert_eq!((d.id.as_str(), d.output.as_deref()), ("doc-0001", Some("doc-0001.pdf")), "{report:?}");
+        let text = everything(&out.join("doc-0001.pdf")).await;
+        for kept in ["price", "20240115", "401000", "250000.00", "99.00"] {
+            assert!(has_word(&text, kept), "{kept} was changed");
+        }
+        assert!(!text.contains("Ms. Price"), "the capitalised surname is replaced");
+        // No original file name anywhere a tool or a viewer would show.
+        let json = serde_json::to_string(&report).unwrap();
+        let manifest = std::fs::read_to_string(out.join(".puffinparse-redactions.json")).unwrap();
+        for t in [&json, &manifest] {
+            assert!(!t.to_lowercase().contains("jane") && !t.contains("statement.pdf"), "{t}");
+        }
+        assert!(std::fs::read_dir(&out).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().contains("jane")));
+        // The table of original names is private.
+        let docs_file = out.join(replace::STATE_DIR).join(DOCUMENTS_FILE);
+        assert!(std::fs::read_to_string(&docs_file).unwrap().contains("jane-wu-statement.pdf"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode(&out.join(replace::STATE_DIR)), 0o700);
+            assert_eq!(mode(&docs_file), 0o600);
+        }
+        // Update keeps the neutral id and the fakes.
+        let key = std::fs::read_to_string(out.join("doc-0001.pdf.answers.json")).unwrap();
+        let src = std::fs::canonicalize(report.output.clone()).unwrap();
+        let dataset = std::fs::read_to_string(&docs_file).unwrap();
+        assert!(dataset.contains("doc-0001"));
+        let terms_path = out.with_extension("terms.json");
+        let ds_dir = out.with_extension("");
+        let again = anonymize(
+            &ds_dir,
+            &src,
+            &Options { dpi: 150, terms_file: Some(terms_path), update: true, ..Options::default() },
+        )
+        .await
+        .unwrap();
+        assert_eq!(again.docs[0].id, "doc-0001");
+        assert_eq!(std::fs::read_to_string(out.join("doc-0001.pdf.answers.json")).unwrap(), key, "same fakes");
+    }
     /// End to end with the real engines; skipped where Tesseract or poppler is not installed.
+    /// Replace mode on a real digital PDF with subset fonts: the text layer is kept, no original
+    /// value is left in it, the fakes are there, and the answer key lists them.
+    #[tokio::test]
+    async fn replaces_values_in_a_real_pdf_keeping_its_text_layer() {
+        use crate::eval::stext;
+        if !have_engines() {
+            return;
+        }
+        let dir = crate::eval::dataset::tempdir("anon-replace");
+        let src = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../benchmark/datasets/parsebench/docs/text_dense_legalnotices.pdf");
+        std::fs::copy(&src, dir.join("notices.pdf")).unwrap();
+        let terms = dir.with_extension("terms.json");
+        std::fs::write(&terms, r#"{"terms": [{"text": "Susana Martinez", "type": "person"}]}"#).unwrap();
+        // The paper's phone number is also printed inside its masthead image: with phone numbers
+        // among the kinds, the text-layer edit fails the check and the page is redone by OCR.
+        let scan_out = dir.with_extension("scanned");
+        let opts = Options { dpi: 150, terms_file: Some(terms.clone()), ..Options::default() };
+        let report = anonymize(&dir, &scan_out, &opts).await.unwrap();
+        assert_eq!(
+            (report.docs[0].route.as_deref(), report.docs[0].verified),
+            (Some("scan"), Some(true)),
+            "{report:?}"
+        );
+        let out = dir.with_extension("replaced");
+        let opts = Options { kinds: vec!["email".into()], ..opts };
+        let report = anonymize(&dir, &out, &opts).await.unwrap();
+        let doc = &report.docs[0];
+        assert_eq!((doc.route.as_deref(), doc.verified), (Some("text"), Some(true)), "{report:?}");
+        assert!(report.redactions.get("person").is_some_and(|n| *n >= 1), "{report:?}");
+        assert!(report.redactions.get("email").is_some_and(|n| *n >= 1), "{report:?}");
+        let scratch = dir.with_extension("scratch");
+        std::fs::create_dir_all(&scratch).unwrap();
+        let text: String = stext::read(&out.join("doc-0001.pdf"), &scratch)
+            .await
+            .unwrap()
+            .iter()
+            .flat_map(|p| p.words.iter().map(stext::Word::text))
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(text.len() > 10_000, "the copy keeps its text layer");
+        assert!(!text.contains("Susana") && !text.contains("lascrucesbulletin"), "originals removed");
+        let key: Vec<serde_json::Value> =
+            serde_json::from_str(&std::fs::read_to_string(out.join("doc-0001.pdf.answers.json")).unwrap()).unwrap();
+        assert!(!key.is_empty());
+        for rule in &key {
+            let fake = rule["text"].as_str().unwrap();
+            assert!(text.contains(fake.split(' ').next().unwrap()), "{fake} is in the copy");
+        }
+        // The mapping stays private next to the copies, and a second run needs update=true.
+        assert!(out.join(replace::STATE_DIR).join("mapping.json").is_file());
+        assert!(anonymize(&dir, &out, &opts).await.unwrap_err().contains("update"));
+        let again = anonymize(&dir, &out, &Options { update: true, ..opts.clone() }).await.unwrap();
+        let key2 = std::fs::read_to_string(out.join("doc-0001.pdf.answers.json")).unwrap();
+        assert_eq!(serde_json::from_str::<Vec<serde_json::Value>>(&key2).unwrap(), key, "same fakes on update");
+        assert_eq!((again.docs[0].id.as_str(), again.docs[0].verified), ("doc-0001", Some(true)));
+    }
+
     #[tokio::test]
     async fn redacts_a_real_pdf_with_local_engines() {
         let have = |cmd: &str| std::process::Command::new(cmd).arg("-v").output().is_ok();
@@ -778,15 +1707,16 @@ mod tests {
         );
         std::fs::write(dir.join("letter.pdf"), pdf).unwrap();
         let out = dir.with_extension("redacted");
-        let opts = Options { terms: vec!["invoice total".into()], kinds: vec![], dpi: 150 };
+        let opts = Options { terms: vec!["invoice total".into()], dpi: 150, mode: Mode::Redact, ..Options::default() };
         let report = anonymize(&dir, &out, &opts).await.unwrap();
         assert_eq!(report.redacted_documents, 1, "{report:?}");
         assert_eq!(report.redactions.get("email"), Some(&1), "{report:?}");
         assert_eq!(report.redactions.get("term"), Some(&2), "{report:?}");
-        let copy = std::fs::read(out.join("letter.pdf")).unwrap();
+        assert_eq!(report.docs[0].output.as_deref(), Some("doc-0001.pdf"), "copies get neutral names");
+        let copy = std::fs::read(out.join("doc-0001.pdf")).unwrap();
         assert_eq!(puffinparse_server::pages::pdf_pages(&copy), Some(1));
         // The copy is image-only: re-reading it finds neither the email nor the term.
-        let words = page_words(&out.join("letter.pdf")).await.unwrap();
+        let words = page_words(&out.join("doc-0001.pdf")).await.unwrap();
         let all: String = words.iter().map(|w| w.text.to_lowercase()).collect::<Vec<_>>().join(" ");
         assert!(!all.contains("jane.doe") && !all.contains("invoice"), "{all}");
         assert!(all.contains("today"), "{all}");

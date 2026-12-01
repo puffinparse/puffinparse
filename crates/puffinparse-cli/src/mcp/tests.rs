@@ -187,7 +187,8 @@ async fn initialize_then_list_tools() {
             "get_output",
             "record_review",
             "open_viewer",
-            "anonymize_dataset"
+            "anonymize_dataset",
+            "document_text"
         ]
     );
     for t in tools {
@@ -249,7 +250,7 @@ async fn modern_stateless_requests() {
     assert_eq!(list["result"]["resultType"], "complete");
     assert_eq!(list["result"]["cacheScope"], "public");
     assert!(list["result"]["ttlMs"].is_u64());
-    assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 15);
+    assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 16);
 
     let mut params = modern_meta();
     params["name"] = json!("list_models");
@@ -787,4 +788,45 @@ async fn dataset_tools_respect_root() {
     assert_eq!(anon["isError"], true);
     assert!(text(&anon).contains(".."), "{anon}");
     let _ = std::fs::remove_dir_all(&inside);
+}
+
+/// `anonymize_dataset` names copies `doc-0001.pdf`, ...: neither its text nor its structured
+/// result repeats an original file name or a real value. Skipped without the local engines.
+#[tokio::test]
+async fn anonymize_results_never_name_the_original_documents() {
+    let have = |cmd: &str, arg: &str| std::process::Command::new(cmd).arg(arg).output().is_ok();
+    if !(have("mutool", "-v") && have("tesseract", "--version") && have("pdftoppm", "-v") && have("pdftotext", "-v")) {
+        eprintln!("skipped: mutool, tesseract or poppler not installed");
+        return;
+    }
+    let base = std::env::temp_dir().join(format!("puffinparse-mcp-anon-{}", std::process::id()));
+    let dataset = base.join("in");
+    std::fs::create_dir_all(&dataset).unwrap();
+    let make = base.join("make.js");
+    std::fs::write(
+        &make,
+        format!(
+            r#"var doc = new PDFDocument();
+var font = doc.addSimpleFont(new Font("Helvetica"), "Latin");
+var res = doc.addObject({{ Font: {{ F1: font }} }});
+doc.insertPage(-1, doc.addPage([0, 0, 612, 792], 0, res, "BT /F1 14 Tf 72 700 Td (Statement for Ivan Petrov) Tj ET\n"));
+doc.save({}, "");
+"#,
+            serde_json::to_string(&dataset.join("ivan-petrov-tax-return.pdf").to_string_lossy()).unwrap()
+        ),
+    )
+    .unwrap();
+    assert!(std::process::Command::new("mutool").arg("run").arg(&make).status().unwrap().success());
+    let mut c = Client::start(Config::default());
+    c.initialize("2025-06-18").await;
+    let r = c
+        .call(1, "anonymize_dataset", json!({ "dataset": dataset, "out": base.join("out"), "terms": ["Ivan Petrov"] }))
+        .await;
+    assert_eq!(r["isError"], false, "{r}");
+    assert!(r["structuredContent"].is_object(), "{r}");
+    let all = format!("{}\n{}", text(&r), r["structuredContent"]);
+    assert!(all.contains("doc-0001"), "{all}");
+    assert!(!all.to_lowercase().contains("petrov") && !all.to_lowercase().contains("ivan"), "{all}");
+    assert!(base.join("out").join("doc-0001.pdf").is_file());
+    let _ = std::fs::remove_dir_all(&base);
 }

@@ -211,7 +211,7 @@ puffinparse eval run ~/docs -m reducto,llamaparse/cost_effective,tesseract --max
 puffinparse eval analyze ~/docs/.puffinparse/runs/<run> --write-report
 puffinparse eval review ~/docs/.puffinparse/runs/<run> --doc a.pdf --model reducto/r-1 --verdict correct
 puffinparse eval view ~/docs/.puffinparse/runs/<run>
-puffinparse eval anonymize ~/docs --out ~/docs-redacted --term "Jane Doe"
+puffinparse eval anonymize ~/docs --out ~/docs-anon --terms-file terms.json --term "Jane Doe"
 ```
 
 | Subcommand | What it does |
@@ -219,10 +219,10 @@ puffinparse eval anonymize ~/docs --out ~/docs-redacted --term "Jane Doe"
 | `scan <DATASET>` | Counts documents (PDF, images, office files, HTML), pages and types; lists reference transcripts (`<file>.truth.md` or `<stem>.truth.md`) and earlier runs. Hidden files and folders are skipped. |
 | `recommend` | Shortlists models from the published benchmark, list prices and each provider's data handling. `--monthly-pages`, `--max-usd-per-1k`, `--tolerance low\|medium\|high` (2, 5 or 10 benchmark points below the best still count as good enough), `--priority accuracy\|balanced\|cost\|speed`, `--zdr`, `--local-only`, `--needs`, `--top`. |
 | `run [DATASET]` | Runs each model (`-m`) over each document and saves every output. `--pages`, `--limit` and `--filter` narrow the run; `--dry-run` prints the plan and estimate. A run with priced models needs `--max-cost`: it refuses to start above the estimate and stops when the spend reaches it. `--resume <RUN_DIR>` finishes an earlier run, making only the missing or failed calls. `--gateway` pays through a gateway key instead of your own provider keys. |
-| `analyze <RUN>` | Per model: failures, agreement with the other models, latency, cost, monthly cost at `--monthly-pages`, reviews, scores against reference transcripts, and the documents most worth checking. `--write-report` writes `report.md`. |
+| `analyze <RUN>` | Per model: failures, agreement with the other models, latency, cost, monthly cost at `--monthly-pages`, reviews, scores against reference transcripts and answer keys (`known_answers`), and the documents most worth checking. `--write-report` writes `report.md`. |
 | `review <RUN>` | Records a verdict (`correct`, `minor_errors`, `major_errors`, `unusable`) for one document and model. |
 | `view <RUN>` | A local viewer on `127.0.0.1`: each document next to every model's output (rendered, Markdown, or a diff against another model), with the same review form. `--port`, `--no-open`. |
-| `anonymize <DATASET> --out <DIR>` | Redacted copies made locally with Tesseract: email addresses, phone numbers, card numbers, IBANs and US social security numbers by default (`--kinds` adds `date` and `id`), plus every `--term`. Output is image-only PDFs. Needs Tesseract, and `pdftoppm` for PDFs. |
+| `anonymize <DATASET> --out <DIR>` | Copies made locally with the personal data replaced: email addresses, phone numbers, card numbers, IBANs, US social security numbers and account numbers by default (`--kinds` adds `date` and `id`), plus every `--term` and the typed terms of `--terms-file`. `--mode replace` (default) writes consistent fakes, keeps digital PDFs' text layer (scans and PDFs whose text layer may not show what the page shows are OCR'd and flattened) and writes an answer key, `<copy>.answers.json`, that `analyze` scores each model against; every copy is checked (text layer, OCR of its pages, metadata) and deleted if a real value is still readable. Copies are named `doc-0001.pdf`, ...; the original names, the mapping and the key stay in the hidden `.puffinparse-anonymize/` folder, which must never be shared. `--update` redoes a replace run into the same folder with the same fakes. `--mode redact` writes image-only copies with black boxes. Needs MuPDF's `mutool` (replace), Tesseract and poppler (`pdftoppm`, `pdftotext`). |
 
 A run lives in `<dataset>/.puffinparse/runs/<run_id>/` (or under `--out-dir`): `run.json` (models,
 documents, estimate, status), `results.jsonl` (one line per call: ok or the typed error, pages,

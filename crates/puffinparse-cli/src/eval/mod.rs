@@ -15,9 +15,13 @@
 pub mod analyze;
 pub mod anonymize;
 pub mod dataset;
+pub mod fake;
 pub mod local;
 pub mod recommend;
+pub mod replace;
 pub mod run;
+pub mod stext;
+pub mod verify;
 pub mod view;
 
 use anyhow::{anyhow, bail, Result};
@@ -153,13 +157,25 @@ pub struct RunArgs {
 pub struct AnonymizeArgs {
     /// Folder of documents (or one document).
     dataset: PathBuf,
-    /// Where to write the redacted copies (must not be inside the dataset).
+    /// Where to write the copies (must not be inside the dataset).
     #[arg(long)]
     out: PathBuf,
-    /// Extra words or phrases to black out (names, company names, addresses). Repeatable.
+    /// `replace` (default): consistent fake values in place of the real ones, digital PDFs keep their
+    /// text layer, each copy gets an answer key; needs MuPDF (`mutool`), poppler and Tesseract.
+    /// `redact`: black boxes in image-only copies.
+    #[arg(long, default_value = "replace", value_parser = ["replace", "redact"])]
+    mode: String,
+    /// Extra words or phrases to replace or black out (names, company names, addresses). Repeatable.
     #[arg(long = "term")]
     terms: Vec<String>,
-    /// Kinds of personal data to detect: email, phone, card, iban, ssn, date, id (default: email, phone, card, iban, ssn).
+    /// JSON terms file: {"terms": [...], "documents": {"<file>": [...]}}, each term a string or
+    /// {"text": "...", "type": "person|household|firm|address|term"}.
+    #[arg(long)]
+    terms_file: Option<PathBuf>,
+    /// Redo an earlier replace run into the same --out folder, with the same fakes.
+    #[arg(long)]
+    update: bool,
+    /// Kinds of personal data to detect: email, phone, card, iban, ssn, account, date, id (default: email, phone, card, iban, ssn, account).
     #[arg(long, value_delimiter = ',')]
     kinds: Vec<String>,
     /// Rendering resolution for PDF pages.
@@ -254,7 +270,14 @@ pub async fn run(cmd: EvalCommand) -> Result<()> {
             Ok(())
         }
         EvalCommand::Anonymize(a) => {
-            let opts = anonymize::Options { terms: a.terms, kinds: a.kinds, dpi: a.dpi };
+            let opts = anonymize::Options {
+                terms: a.terms,
+                kinds: a.kinds,
+                dpi: a.dpi,
+                mode: if a.mode == "redact" { anonymize::Mode::Redact } else { anonymize::Mode::Replace },
+                terms_file: a.terms_file,
+                update: a.update,
+            };
             let report = anonymize::anonymize(&a.dataset, &a.out, &opts).await.map_err(|e| anyhow!(e))?;
             println!("{}", serde_json::to_string_pretty(&report)?);
             Ok(())
