@@ -14,7 +14,8 @@
 //! 3. **Ground truth**, when the dataset has `<file>.truth.md` files: the benchmark's scorer.
 //! 4. **Known answers**, when the dataset was made by `eval anonymize --mode replace`: every fake
 //!    value inserted is listed in `<file>.answers.json`, and each model is checked for it exactly
-//!    (after the benchmark's normalisation). This is accuracy on the values that matter most in
+//!    (after the benchmark's normalisation), as a whole word: the fake must stand between
+//!    non-alphanumeric characters (or the ends of the output), so "Tate" is not found in "estate". This is accuracy on the values that matter most in
 //!    personal documents (names, account numbers, amounts of identity), with no judgement involved.
 //!
 //! Plus the plain operational facts: failures, empty outputs, latency, real cost per page and the
@@ -238,6 +239,40 @@ fn tokens(markdown: &str) -> Tokens {
 }
 
 /// Multiset F1 of two bags; `None` when both are empty.
+/// Whether `needle` occurs in `hay` as a whole word: with a non-alphanumeric character (or the
+/// end of the text) on each side. Both are expected to be normalised the same way.
+pub fn contains_word(hay: &str, needle: &str) -> bool {
+    if needle.is_empty() {
+        return false;
+    }
+    let mut from = 0;
+    while let Some(p) = hay[from..].find(needle) {
+        let start = from + p;
+        let end = start + needle.len();
+        let before = hay[..start].chars().next_back().map_or(true, |c| !c.is_alphanumeric());
+        let after = hay[end..].chars().next().map_or(true, |c| !c.is_alphanumeric());
+        if before && after {
+            return true;
+        }
+        from = start + needle.chars().next().map_or(1, char::len_utf8);
+    }
+    false
+}
+
+/// An answer-key rule checked against one model's output. `present` rules (all that anonymize
+/// writes) match on word boundaries after the benchmark's normalisation; any other rule type goes
+/// through the benchmark's own checker.
+fn known_answer_found(text: &str, normed: &str, rule: &Rule) -> bool {
+    match (&rule.rule_type, &rule.text) {
+        (puffinparse_core::bench::RuleType::Present, Some(t))
+            if !rule.case_sensitive && rule.max_diffs.unwrap_or(0) == 0 =>
+        {
+            contains_word(normed, &normalize(t, NormalizeOptions::default()))
+        }
+        _ => score_rules(text, std::slice::from_ref(rule), NormalizeOptions::default()).passed == 1,
+    }
+}
+
 fn bag_f1(a: &HashMap<String, usize>, b: &HashMap<String, usize>) -> Option<f64> {
     let (na, nb): (usize, usize) = (a.values().sum(), b.values().sum());
     if na == 0 && nb == 0 {
@@ -334,22 +369,23 @@ pub fn analyze_with(
                     }
                     if let Some(text) = read_output(dir, r) {
                         if !answers.is_empty() {
-                            let sc = score_rules(&text, &answers, NormalizeOptions::default());
+                            let normed = normalize(&text, NormalizeOptions::default());
                             let k = known.entry(m.as_str()).or_default();
                             k.documents += 1;
-                            k.found += sc.passed;
-                            k.total += sc.total;
-                            let failed: std::collections::HashSet<&str> =
-                                sc.failures.iter().map(|f| f.id.as_str()).collect();
+                            let mut passed = 0;
                             for rule in &answers {
+                                let ok = known_answer_found(&text, &normed, rule);
+                                passed += u32::from(ok);
                                 let kind = rule.id.rsplit_once('-').map_or(rule.id.as_str(), |(k, _)| k).to_string();
                                 let e = k.by_kind.entry(kind).or_insert([0, 0]);
                                 e[1] += 1;
-                                if !failed.contains(rule.id.as_str()) {
+                                if ok {
                                     e[0] += 1;
                                 }
                             }
-                            doc_known.insert(m.clone(), [sc.passed, sc.total]);
+                            k.found += passed;
+                            k.total += answers.len() as u32;
+                            doc_known.insert(m.clone(), [passed, answers.len() as u32]);
                         }
                         if let Some(t) = &truth {
                             let e = truth_scores.entry(m.as_str()).or_default();
@@ -769,6 +805,21 @@ mod tests {
         assert!(report.contains("## Recommendation\n\nUse reducto/standard."));
         assert!(report.contains("misreads digits"));
         assert!(report.contains("| `reducto/standard` | 2 | 0 |"));
+    }
+
+    #[test]
+    fn known_answers_match_whole_words_only() {
+        let rule = |t: &str| -> Rule {
+            serde_json::from_value(serde_json::json!({ "id": "person-1", "type": "present", "text": t })).unwrap()
+        };
+        let check =
+            |text: &str, t: &str| known_answer_found(text, &normalize(text, NormalizeOptions::default()), &rule(t));
+        assert!(!check("The estate was settled.", "Tate"), "never inside a longer word");
+        assert!(check("Signed: **Tate**, J.", "Tate"));
+        assert!(check("| Name | Alma Orr |", "Alma  Orr"));
+        assert!(!check("Account 977314092", "7731-4092"));
+        assert!(check("Account 7731-4092.", "7731-4092"));
+        assert!(contains_word("a b", "a") && !contains_word("ab", "a") && !contains_word("x", ""));
     }
 
     #[test]
