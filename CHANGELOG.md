@@ -20,6 +20,11 @@ Python package `puffinparse` share a single version. Entries before the rename s
   per-token list price; without it the cost is unknown and `eval run` asks for a spending cap.
   Live-verified against a GlobalStandard deployment (parse of a PDF and extraction from an image).
   See ADR-29.
+- Finding the best model takes one sentence to your agent ("use puffinparse to find the best model for
+  our documents in ~/docs"). The agent no longer asks about volume, budget, error tolerance, which
+  models or how to pay: it shortlists from what it sees and what you said, and asks once to approve
+  the models, the estimated cost and a cap.
+
 - Find the best model for your own documents: `puffinparse eval` (`scan`, `recommend`, `run`,
   `analyze`, `review`, `view`, `anonymize`) and ten matching MCP tools with a `find_best_model`
   prompt that walks a coding agent through it. `recommend` shortlists models from the newest
@@ -42,6 +47,12 @@ Python package `puffinparse` share a single version. Entries before the rename s
   (`eval run` now saves `<doc>.json` next to `<doc>.md`), a diff against another model, side-by-side
   comparison and the verdict form. The website viewer gains a Rendered / Markdown switch for model
   output. See ADR-28.
+- The results viewer (website and `eval view`) is one review screen on wide displays: page and
+  output side by side with a draggable divider, page zoom, and a **Blocks** tab whose cards are
+  linked both ways to their boxes on the page. Hold `o` to peek at the boxes. In a local run, the
+  verdict bar stays under the output: `v` then `1`–`4` saves a verdict at once, `n` opens the next
+  unchecked output, a progress bar counts what is checked, and saving can move on automatically.
+  Diffs no longer show inline HTML tags as words.
 - Release wheels carry the `puffinparse` CLI, so `pip install puffinparse` gives the command and
   `uvx puffinparse mcp` starts the MCP server with nothing installed.
 - Website `/playground/`: pick a sample document (or, once a gateway is configured, upload a PDF or
