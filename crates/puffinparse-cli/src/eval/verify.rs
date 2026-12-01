@@ -43,7 +43,7 @@ fn runs(text: &str) -> Vec<&str> {
     text.split(|c: char| !c.is_alphanumeric()).filter(|r| !r.is_empty()).collect()
 }
 
-fn compact(text: &str) -> String {
+pub fn compact(text: &str) -> String {
     runs(text).concat().to_lowercase()
 }
 
@@ -370,11 +370,14 @@ async fn metadata(copy: &Path, scratch: &Path) -> Result<String, String> {
 }
 
 /// Whether the pattern detectors (`kinds`: emails, phones, SSNs, ...) still find a value in
-/// `text` that is not part of one of the copy's `allowed` texts: its own fakes, and the words the
-/// edit read and left as they were (a case number another extractor splits so that it looks like
-/// a phone number). This catches personal data the edit never saw: text MuPDF does not extract
-/// (clipped, broken encodings) or values inside an image.
-pub fn unreplaced(text: &str, kinds: &[String], allowed: &[String]) -> bool {
+/// `text` that is neither part of one of the copy's own `fakes` nor, for the weak patterns (phone
+/// and account numbers), part of one word the edit read and `kept` as it was (a case number
+/// "D-307-CV-2011-02942" that another extractor splits so that it looks like a phone number).
+/// Each value is compared whole, as the run of words the detectors join into it, never word by
+/// word: "212 867 2024" is one phone number, however common its groups are on the page. This
+/// catches personal data the edit never saw: text MuPDF does not extract (clipped, broken
+/// encodings) or values inside an image.
+pub fn unreplaced(text: &str, kinds: &[String], fakes: &[String], kept: &[String]) -> bool {
     if kinds.is_empty() {
         return false;
     }
@@ -389,25 +392,78 @@ pub fn unreplaced(text: &str, kinds: &[String], allowed: &[String]) -> bool {
             })
         })
         .collect();
-    let allowed: Vec<String> = allowed.iter().map(|f| compact(f)).collect();
-    anonymize::detect_terms(&words, kinds, &[]).into_iter().any(|(i, _)| {
+    let fakes: Vec<String> = fakes.iter().map(|f| compact(f)).collect();
+    let kept: Vec<String> = kept.iter().map(|f| compact(f)).collect();
+    // Consecutive hits of one kind on one line are one value.
+    let mut values: Vec<(String, String)> = Vec::new();
+    let mut last: Option<usize> = None;
+    for (i, kind) in anonymize::detect_terms(&words, kinds, &[]) {
+        let joins = last.is_some_and(|l| l + 1 == i && words[l].line == words[i].line)
+            && values.last().is_some_and(|(k, _)| *k == kind);
         let c = compact(&words[i].text);
-        c.chars().count() >= 2 && !allowed.iter().any(|f| f.contains(&c))
+        match values.last_mut() {
+            Some((_, v)) if joins => v.push_str(&c),
+            _ => values.push((kind, c)),
+        }
+        last = Some(i);
+    }
+    // A run of consecutive kept words, as one compact string ("431-432," "51" → "43143251").
+    let kept_run = |v: &str| {
+        (0..kept.len()).any(|s| {
+            let mut acc = String::new();
+            for k in &kept[s..] {
+                acc.push_str(k);
+                if acc.len() >= v.len() || !v.starts_with(acc.as_str()) {
+                    break;
+                }
+            }
+            acc == v
+        })
+    };
+    values.iter().any(|(kind, v)| {
+        let weak = matches!(kind.as_str(), "phone" | "account");
+        let n = v.chars().count();
+        n >= 2 && !like_fake(v, &fakes) && !(weak && (kept.iter().any(|k| k.contains(v.as_str())) || kept_run(v)))
     })
 }
 
+/// Whether a compact value is part of one of the (compact) `fakes`, or a fake as OCR misread it:
+/// at most one character in five different (a digit misread, one dropped). Fakes differ from the
+/// real value they stand for in most characters, so no real value is this close to one.
+pub fn like_fake(v: &str, fakes: &[String]) -> bool {
+    let n = v.chars().count();
+    fakes.iter().any(|f| f.contains(v) || (n >= 5 && edit_distance(v, f) * 5 <= n))
+}
+
+/// Levenshtein distance between two strings.
+fn edit_distance(a: &str, b: &str) -> usize {
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    for (i, x) in a.iter().enumerate() {
+        let mut cur = vec![i + 1; b.len() + 1];
+        for (j, y) in b.iter().enumerate() {
+            cur[j + 1] = (prev[j] + usize::from(x != y)).min(prev[j + 1] + 1).min(cur[j] + 1);
+        }
+        prev = cur;
+    }
+    prev[b.len()]
+}
+
 /// Check a copy: the channels in which any probe, or any personal data of the `kinds` that is
-/// not in `allowed` (see [`unreplaced`]), is still readable (empty when the copy is clean).
+/// not one of its `fakes` or `kept` words (see [`unreplaced`]), is still readable (empty when the
+/// copy is clean).
+#[allow(clippy::too_many_arguments)]
 pub async fn check(
     copy: &Path,
     probes: &[Probe],
     kinds: &[String],
-    allowed: &[String],
+    fakes: &[String],
+    kept: &[String],
     dpi: u32,
     turned: &BTreeSet<usize>,
     scratch: &Path,
 ) -> Result<Vec<&'static str>, String> {
-    let leaks = |text: &str| found(text, probes) || unreplaced(text, kinds, allowed);
+    let leaks = |text: &str| found(text, probes) || unreplaced(text, kinds, fakes, kept);
     let mut failed = Vec::new();
     if leaks(&text_layer(copy).await?) {
         failed.push("text layer");
@@ -462,16 +518,27 @@ mod tests {
     fn personal_data_left_unreplaced_is_found_but_fakes_are_not() {
         let kinds: Vec<String> = ["email", "phone", "ssn", "account"].iter().map(|k| k.to_string()).collect();
         let fakes = ["951-40-5924".to_string(), "(415) 555-0145".to_string(), "amos.orr@example.com".to_string()];
+        let none: [String; 0] = [];
         let clean = "SSN 951-40-5924 phone (415) 555-0145\nmail amos.orr@example.com total 1,234.56";
-        assert!(!unreplaced(clean, &kinds, &fakes));
-        assert!(unreplaced("SSN 987-65-4321", &kinds, &fakes));
-        assert!(unreplaced("write to bob@corp.com", &kinds, &fakes));
-        assert!(unreplaced("call (415) 555-2671", &kinds, &fakes));
-        assert!(unreplaced("Account 88412093", &kinds, &fakes));
-        assert!(!unreplaced("SSN 987-65-4321", &[], &fakes));
+        assert!(!unreplaced(clean, &kinds, &fakes, &none));
+        assert!(unreplaced("SSN 987-65-4321", &kinds, &fakes, &none));
+        assert!(unreplaced("write to bob@corp.com", &kinds, &fakes, &none));
+        assert!(unreplaced("call (415) 555-2671", &kinds, &fakes, &none));
+        assert!(unreplaced("Account 88412093", &kinds, &fakes, &none));
+        assert!(!unreplaced("SSN 987-65-4321", &[], &fakes, &none));
         // A number the edit read and kept is not a leak however another extractor splits it.
-        let kept = ["D-307-CV-2011-02942".to_string()];
-        assert!(!unreplaced("No. 307 -2011-02942", &kinds, &kept));
+        let kept = ["D-307-CV-2011-02942".to_string(), "$1,867.50".to_string(), "2024.".to_string()];
+        assert!(!unreplaced("Case D-307-CV -2011-02942", &kinds, &fakes, &kept));
+        // A value is compared whole: groups found elsewhere on the page do not excuse it.
+        assert!(unreplaced("Call 212 867 2024", &kinds, &["(212) 555-0199".to_string()], &kept));
+        // A fake OCR misread (a digit dropped, a bracket added) is still the fake; a real number
+        // in the same area code is not.
+        let phone = ["(575) 555-0169".to_string(), "0882315811323".to_string()];
+        assert!(!unreplaced("call (575) 555-069", &kinds, &phone, &none));
+        assert!(!unreplaced("block (0882318811323;", &kinds, &phone, &none));
+        assert!(unreplaced("call (575) 524-8061", &kinds, &phone, &none));
+        // Strong patterns are never excused by a kept word that contains them.
+        assert!(unreplaced("SSN 987-65-4321", &kinds, &fakes, &["Ref987654321000".to_string()]));
     }
 
     #[test]

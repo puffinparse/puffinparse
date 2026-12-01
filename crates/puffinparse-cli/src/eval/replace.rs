@@ -539,6 +539,9 @@ async fn text_pdf(
 /// A scan (or an image, or a PDF whose text layer cannot be trusted): OCR word boxes, fakes drawn
 /// into white boxes, then flattened to pixels. Text of the PDF's own layer that does not run left
 /// to right (which OCR does not read) is found in that layer and replaced along its direction.
+///
+/// `skip`: fakes already in `src` (a repair pass over a copy), never replaced again.
+#[allow(clippy::too_many_arguments)]
 async fn scanned(
     doc: &DatasetDoc,
     src: &Path,
@@ -547,6 +550,7 @@ async fn scanned(
     job: &Job<'_>,
     faker: &mut Faker,
     scratch: &Path,
+    skip: &[String],
 ) -> Result<Edited, String> {
     let (images, page_dpi) = anonymize::page_images(doc, src, scratch, job.dpi).await?;
     let mut pages = Vec::new();
@@ -563,7 +567,18 @@ async fn scanned(
             page.map(|p| stext_words(p, &turned_words)).unwrap_or_default().into_iter().map(|w| w.bbox).collect();
         let mut words = anonymize::page_words(&file).await?;
         words.retain(|w| !turned_boxes.iter().any(|b| overlap(&w.bbox, b) > 0.3));
-        let hits = anonymize::detect_terms(&words, job.kinds, job.terms);
+        let mut hits = anonymize::detect_terms(&words, job.kinds, job.terms);
+        if !skip.is_empty() {
+            let keep: BTreeSet<usize> = group(&hits, &words)
+                .into_iter()
+                .filter(|v| {
+                    let c: String = v.words.iter().map(|&i| verify::compact(&words[i].text)).collect();
+                    !verify::like_fake(&c, skip)
+                })
+                .flat_map(|v| v.words)
+                .collect();
+            hits.retain(|(i, _)| keep.contains(i));
+        }
         let planned = plan_values(&words, &hits, faker)?;
         rest.push(remaining(&words, &planned));
         let mut marks = Vec::new();
@@ -701,17 +716,35 @@ async fn replace_checked(
     let mut edited = if text_route {
         text_pdf(&src, &work, &layer, job, faker, scratch).await?
     } else {
-        scanned(doc, &src, &work, &layer, job, faker, scratch).await?
+        scanned(doc, &src, &work, &layer, job, faker, scratch, &[]).await?
     };
     // The final check: whatever the edit missed, a copy that still shows a real value is not kept.
-    let mut failed = check(&edited, &[], &work, job, scratch).await?;
+    let mut earlier = Vec::new();
+    let mut failed = check(&edited, &earlier, &work, job, scratch).await?;
     if !failed.is_empty() && edited.route == "text" {
         // Still readable after a text-layer edit (in an image, say, or in text MuPDF does not
         // extract): redo it through OCR, which replaces what the pages show, and check again,
         // still for every value the text layer held, even one OCR now misreads.
-        let earlier = std::mem::take(&mut edited.planned);
+        earlier = std::mem::take(&mut edited.planned);
         let _ = std::fs::remove_file(&work);
-        edited = scanned(doc, &src, &work, &layer, job, faker, scratch).await?;
+        edited = scanned(doc, &src, &work, &layer, job, faker, scratch, &[]).await?;
+        failed = check(&edited, &earlier, &work, job, scratch).await?;
+    }
+    if !failed.is_empty() && edited.route == "scan" {
+        // OCR reads a page a little differently once fakes are drawn on it (a number that ran
+        // into its neighbour now stands alone): one repair pass over the copy itself replaces
+        // what is readable there now, leaving the fakes already drawn, and the copy is checked
+        // again.
+        let first = scratch.join(format!("first-pass.{ext}"));
+        std::fs::rename(&work, &first).map_err(|e| e.to_string())?;
+        let skip: Vec<String> = edited.planned.iter().map(|p| verify::compact(&p.fake)).collect();
+        let mut again = scanned(doc, &first, &work, &[], job, faker, scratch, &skip).await?;
+        let _ = std::fs::remove_file(&first);
+        let mut planned = std::mem::take(&mut edited.planned);
+        planned.append(&mut again.planned);
+        again.planned = planned;
+        again.turned = std::mem::take(&mut edited.turned);
+        edited = again;
         failed = check(&edited, &earlier, &work, job, scratch).await?;
     }
     if !failed.is_empty() {
@@ -741,13 +774,9 @@ async fn check(
     let values: Vec<(String, String)> =
         edited.planned.iter().chain(earlier).map(|p| (p.kind.clone(), p.real.clone())).collect();
     let probes = verify::probes(&values, job.terms);
-    let allowed: Vec<String> = edited
-        .planned
-        .iter()
-        .map(|p| p.fake.clone())
-        .chain(edited.remaining.split_whitespace().map(str::to_string))
-        .collect();
-    verify::check(copy, &probes, job.kinds, &allowed, job.dpi, &edited.turned, scratch).await
+    let fakes: Vec<String> = edited.planned.iter().map(|p| p.fake.clone()).collect();
+    let kept: Vec<String> = edited.remaining.split_whitespace().map(str::to_string).collect();
+    verify::check(copy, &probes, job.kinds, &fakes, &kept, job.dpi, &edited.turned, scratch).await
 }
 
 // ---- the key and the mapping ---------------------------------------------------------------------
