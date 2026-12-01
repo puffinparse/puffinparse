@@ -1,8 +1,8 @@
 # Anthropic (Claude Messages API)
 
-> **Status: docs-only.** Implemented from Anthropic's published API documentation and tested
-> against fixture payloads built from it. It has not yet been run against the live API, so
-> expect wire-format differences. Help verify it: [issue #10](https://github.com/ajinkyashejul/puffinparse/issues/10).
+> **Status: live-verified.** The `#[ignore]`d live tests pass against the real Anthropic API
+> (2026-12-01, `claude-sonnet-5-5`), and `tests/fixtures/anthropic_parse_live.json` is a redacted live response with its
+> own test. The other fixtures are built from the documented response schema.
 
 ## 1. Summary
 
@@ -14,7 +14,7 @@
 | Docs | <https://platform.claude.com/docs> (the old `docs.anthropic.com/en/*` links 301 here) |
 | Endpoint | `POST /v1/messages` with `anthropic-version: 2023-06-01` — one synchronous call, no job id, no polling |
 | Modes | `parse`, `ocr` (derived from `parse`), `extract` |
-| Checked against | 2026-09-11 **against the published docs only** — no Anthropic key was available, so the fixtures are built from the documented response shape and the live tests are `#[ignore]` |
+P26-12-01, live: parse and extract on `claude-sonnet-5-5` and the other current models; models and prices checked against Anthropic's published docs the same day |
 | Implementation | `crates/puffinparse-core/src/providers/anthropic.rs` |
 
 Like `openai`, this is a general vision LLM rather than a document-parsing product: Claude is given
@@ -26,17 +26,25 @@ handwriting, and you lose geometry — **no bounding boxes, no per-block types, 
 
 | Model | Provider parameters PuffinParse sets | Estimated price (`pricing.json`) |
 |---|---|---|
-| `anthropic/claude-sonnet-5` *(default)* | `model=claude-sonnet-5`, `output_config.effort=low` | ~$0.0100 / page |
+| `anthropic/claude-sonnet-5-5` *(default)* | `model=claude-sonnet-5-5`, `output_config.effort=low`, `tool_choice: auto` + strict parse tool | ~$0.0100 / page |
+| `anthropic/claude-sonnet-5` | `model=claude-sonnet-5`, `output_config.effort=low` | ~$0.0100 / page |
 | `anthropic/claude-haiku-4-5` | `model=claude-haiku-4-5`, `temperature=0` | ~$0.0050 / page |
 | `anthropic/claude-opus-5` | `model=claude-opus-5`, `output_config.effort=low` | ~$0.0250 / page |
 | `anthropic/claude-opus-5-5` | `model=claude-opus-5-5`, `output_config.effort=low`, `tool_choice: auto` + strict parse tool | ~$0.0200 / page |
 | `anthropic/claude-haiku-5-5` | `model=claude-haiku-5-5`, `output_config.effort=low` | ~$0.0005 / page |
+| `anthropic/claude-fable-5-2` | `model=claude-fable-5-2`, `output_config.effort=low`, `tool_choice: auto` + strict parse tool | ~$0.0400 / page |
+
+The default is `claude-sonnet-5-5` (it was `claude-sonnet-5` before 2026-12-01): Anthropic lists it
+as the replacement for Sonnet 5, at the same price. `claude-fable-5-2` is the most capable Claude
+model; like the other Fable and Mythos models it is a *covered model* that requires 30-day data
+retention, so it is not available under a zero-data-retention arrangement unless Anthropic
+authorizes it.
 
 **Pricing is per token, not per page**, so `pricing.json` holds an *estimate*: **1,500 input +
 700 output tokens per page** — Anthropic's own guidance is 1,500–3,000 text tokens per page *plus*
 the page image's visual tokens, so a dense page costs more than the estimate. Rates per 1M tokens
-(<https://platform.claude.com/docs/en/about-claude/pricing>, 2026-09-11): Sonnet 5 $2/$10,
-Haiku 4.5 $1/$5, Opus 5 $5/$25. Added 2026-10-08 from the model pages
+(<https://platform.claude.com/docs/en/about-claude/pricing>, checked 2026-12-01): Sonnet 5.5 and
+Sonnet 5 $2/$10, Fable 5.2 $8/$40, Haiku 4.5 $1/$5, Opus 5 $5/$25. Added 2026-10-08 from the model pages
 (<https://platform.claude.com/docs/en/models/opus-5-5/overview>,
 <https://platform.claude.com/docs/en/models/haiku-5-5/overview>; PDF support for all active models per
 <https://platform.claude.com/docs/en/build-with-claude/pdf-support>): Opus 5.5 $4/$20; Haiku 5.5
@@ -45,19 +53,21 @@ higher tier; `provider_cost_usd` models it, the per-page estimate uses the short
 
 `response.usage.provider_cost_usd` is computed from the **actual** `usage.input_tokens` /
 `usage.output_tokens` and the per-token table embedded in `anthropic.rs` (`PRICES`, dated
-`2026-09-11`), so `cost_usd` is exact even where the per-page estimate is not.
+`2026-12-01`), so `cost_usd` is exact even where the per-page estimate is not.
 `metadata.anthropic_input_tokens` / `anthropic_output_tokens` carry the raw counts.
 
 Other model ids work without a registry change via `provider_options={"model": "claude-opus-4-8"}`;
-the embedded table covers the Opus 4.6–5, Sonnet 4.6/5, Haiku 4.5 and Fable 5/5.1 ids, and cost
-falls back to `None` for anything it does not know. Models that reject a forced `tool_choice`
-(Opus 5.5, Sonnet 5.5, Fable 5.1, Mythos 5.1) are sent `tool_choice: {"type": "auto"}` instead
+the embedded table covers the Opus 4.6–5.5, Sonnet 4.6–5.5, Haiku 4.5/5.5 and Fable 5–5.2 ids, and
+cost falls back to `None` for anything it does not know. Models that reject a forced `tool_choice`
+(Opus 5.5, Sonnet 5.5, Fable 5.1/5.2, Mythos 5.1/5.2) are sent `tool_choice: {"type": "auto"}` instead
 (see §6); the gate follows the model id actually sent, including a `provider_options.model` override.
 
 ## 3. Request flow PuffinParse uses
 
 One call. `POST {base}/v1/messages` with `x-api-key`, `anthropic-version: 2023-06-01`,
-`content-type: application/json`:
+`content-type: application/json`. The body below is for a model that accepts a forced tool
+(`claude-sonnet-5`); the default `claude-sonnet-5-5` and the other `AUTO_TOOL_MODELS` get
+`tool_choice: {"type": "auto"}` and a strict tool instead (§6):
 
 ```jsonc
 {
@@ -95,9 +105,10 @@ One call. `POST {base}/v1/messages` with `x-api-key`, `anthropic-version: 2023-0
 * **`output="text"`** adds a rule telling the model to emit plain text instead of Markdown.
 * **`temperature: 0` is only sent to Claude 4.5-era and older models** (`claude-haiku-4-5`,
   `claude-sonnet-4-5`, `claude-opus-4-5`, `claude-3*`). Claude 4.6 and later removed sampling
-  parameters and return a 400 if you send them.
+  parameters and return a 400 if you send them. (`claude-sonnet-4-5` was retired on 2026-11-30;
+  it stays on the list only so an override is still built correctly.)
 * **`output_config: {"effort": "low"}` is only sent to models that support effort** (Opus 4.6–5.5,
-  Sonnet 4.6–5.5, Fable 5.1, Haiku 5.5). Haiku 4.5 rejects it. Opus 5.5 and Haiku 5.5 default to
+  Sonnet 4.6–5.5, Fable 5–5.2, Haiku 5.5). Haiku 4.5 rejects it. Opus 5.5 and Haiku 5.5 default to
   `medium` and cannot turn thinking off, so `low` is the cheapest setting. Effort controls how much (billed) thinking Claude does;
   transcription is perception, not reasoning, so `low` is the default.
 * **`thinking` is never sent.** Adaptive thinking (on by default on Sonnet 5 / Opus 5) is compatible
@@ -155,7 +166,7 @@ The error envelope is `{"type": "error", "error": {"type", "message"}, "request_
 
 | Status | Provider error type | PuffinParse `ErrorKind` |
 |---|---|---|
-| 400 | `invalid_request_error` — bad schema, `max_tokens` above the model's ceiling, `temperature` on a 4.6+ model, forced `tool_choice` on Fable 5.1 | `bad_request` |
+| 400 | `invalid_request_error` — bad schema, `max_tokens` above the model's ceiling, `temperature` on a 4.6+ model, forced `tool_choice` on Fable 5.1/5.2 | `bad_request` |
 | 401 | `authentication_error` | `authentication` |
 | 402 | `billing_error` | `bad_request` |
 | 403 | `permission_error` | `authentication` |
@@ -185,7 +196,7 @@ so keep documents small enough to finish inside the deadline.
 
 ## 6. Gotchas
 
-* **Forced tool use is not universal.** Claude Opus 5.5, Sonnet 5.5, Fable 5.1 and Mythos 5.1 reject
+* **Forced tool use is not universal.** Claude Opus 5.5, Sonnet 5.5, Fable 5.1/5.2 and Mythos 5.1/5.2 reject
   `tool_choice: {"type": "tool"}` with `400 tool_choice: type "tool" and "any" are not supported for
   this model`. For those (`AUTO_TOOL_MODELS`) PuffinParse sends `tool_choice: {"type": "auto"}`, marks
   the fixed `emit_pages` tool `strict: true`, and appends "Answer by calling the `<tool>` tool exactly
@@ -227,7 +238,7 @@ so keep documents small enough to finish inside the deadline.
 
 ```python
 # 1. Longer documents: raise the output ceiling (the default 32k covers ~20 dense pages).
-puffinparse.parse("contract.pdf", model="anthropic/claude-sonnet-5",
+puffinparse.parse("contract.pdf", model="anthropic/claude-sonnet-5-5",
               provider_options={"max_tokens": 64000})
 
 # 2. Harder documents: more thinking (billed as output tokens).
@@ -235,12 +246,12 @@ puffinparse.parse("handwritten.pdf", model="anthropic/claude-opus-5",
               provider_options={"output_config": {"effort": "medium"}})
 
 # 3. A model that is not in the registry (pricing falls back to the embedded token table).
-puffinparse.parse("scan.png", model="anthropic/claude-sonnet-5",
+puffinparse.parse("scan.png", model="anthropic/claude-sonnet-5-5",
               provider_options={"model": "claude-opus-4-8"})
 
 # 4. Strict tool use for extraction (schema is sanitised: all fields become required).
 puffinparse.extract("invoice.pdf", schema=invoice_schema,
-                model="anthropic/claude-sonnet-5", provider_options={"strict": True})
+                model="anthropic/claude-sonnet-5-5", provider_options={"strict": True})
 
 # 5. Cache the document across repeated calls (5-minute ephemeral cache).
 puffinparse.parse("handbook.pdf", model="anthropic/claude-haiku-4-5",

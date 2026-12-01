@@ -5,7 +5,7 @@
 > `backends/vllm_server.py`, `utils/utils.py` and `utils/pdf.py` in
 > [infly-ai/INF-MLLM](https://github.com/infly-ai/INF-MLLM/tree/main/Infinity-Parser2), and
 > `dots_mocr/utils/prompts.py`, `model/inference.py`, `parser.py`, `utils/image_utils.py` and
-> `utils/layout_utils.py` in [rednote-hilab/dots.mocr](https://github.com/rednote-hilab/dots.mocr).
+> `utils/layout_utils.py` in [dots.mocr](https://github.com/studio-dots-ai/dots.mocr) (formerly `rednote-hilab/dots.mocr`).
 > No GPU server was run: the fixtures `vllm_infinity_parser2_chat.json` and
 > `vllm_dots_mocr_chat.json` are hand-built in the OpenAI chat-completions shape vLLM returns,
 > with answers in each model's documented output format. Mark this page **verified** after the
@@ -34,7 +34,7 @@ lands in the unified `ParseResponse` with typed blocks and normalised bounding b
 | Model | Hugging Face repo | Default served name | Output | List price |
 |---|---|---|---|---|
 | `vllm/infinity-parser2-flash` *(default)* | [`infly/Infinity-Parser2-Flash`](https://huggingface.co/infly/Infinity-Parser2-Flash) (Apache-2.0) | `infly/Infinity-Parser2-Flash` | JSON layout cells, boxes on a 0–1000 grid, tables HTML, formulas LaTeX | $0 |
-| `vllm/dots.mocr` | [`rednote-hilab/dots.mocr`](https://huggingface.co/rednote-hilab/dots.mocr) (MIT) | `model` | JSON layout cells, boxes in resized-image pixels, tables HTML, formulas LaTeX | $0 |
+| `vllm/dots.mocr` | [`dots-studio/dots.mocr`](https://huggingface.co/dots-studio/dots.mocr) (MIT; moved from `rednote-hilab/dots.mocr`) | `model` | JSON layout cells, boxes in resized-image pixels, tables HTML, formulas LaTeX | $0 |
 
 ### Serve them
 
@@ -57,12 +57,12 @@ vllm serve infly/Infinity-Parser2-Flash \
 export VLLM_BASE_URL=http://localhost:8000
 ```
 
-`rednote-hilab/dots.mocr` — verbatim from the model card (vLLM 0.11.0 or later supports it
+`dots-studio/dots.mocr` — verbatim from the model card (vLLM 0.11.0 or later supports it
 natively, e.g. the `vllm/vllm-openai:v0.11.0` image). `--served-model-name model` is why the
 preset's served name is `model`:
 
 ```bash
-CUDA_VISIBLE_DEVICES=0 vllm serve rednote-hilab/dots.mocr --tensor-parallel-size 1 --gpu-memory-utilization 0.9 --chat-template-content-format string --served-model-name model --trust-remote-code
+CUDA_VISIBLE_DEVICES=0 vllm serve dots-studio/dots.mocr --tensor-parallel-size 1 --gpu-memory-utilization 0.9 --chat-template-content-format string --served-model-name model --trust-remote-code
 export VLLM_BASE_URL=http://localhost:8000
 ```
 
@@ -195,5 +195,5 @@ puffinparse.parse("scan.png", model="vllm/infinity-parser2-flash",
 * vLLM OpenAI-compatible server: <https://docs.vllm.ai/en/latest/serving/openai_compatible_server.html>
 * Infinity-Parser2-Flash model card: <https://huggingface.co/infly/Infinity-Parser2-Flash>
 * Infinity-Parser2 code: <https://github.com/infly-ai/INF-MLLM/tree/main/Infinity-Parser2>
-* dots.mocr model card: <https://huggingface.co/rednote-hilab/dots.mocr>
-* dots.mocr code: <https://github.com/rednote-hilab/dots.mocr>
+* dots.mocr model card: <https://huggingface.co/dots-studio/dots.mocr>
+* dots.mocr code: <https://github.com/studio-dots-ai/dots.mocr>

@@ -309,9 +309,10 @@ impl Source {
     }
 }
 
-/// `gemini/2.5-flash` → API model `gemini-2.5-flash`; `provider_options.model` overrides it
+/// `gemini/4-hydrogen` → API model `gemini-4-hydrogen`; `provider_options.model` overrides it
 /// verbatim so a model newer than the registry can still be reached. A thinking preset such as
-/// `3.8-flash-low` calls its base model (`gemini-3.8-flash`).
+/// `4-hydrogen-low` calls its base model (`gemini-4-hydrogen`). Deprecated ids (`2.5-flash`,
+/// `2.5-pro`, `3.5-flash`) are still sent as-is: Google routes them to their replacement.
 fn api_model(request: &DocumentRequest, model: &str) -> String {
     match request.option("model").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
         Some(m) => m.to_string(),
@@ -320,12 +321,12 @@ fn api_model(request: &DocumentRequest, model: &str) -> String {
     }
 }
 
-/// Registry presets that pin a Gemini 3 thinking level. `low` is the lowest level Gemini 3.8 Flash
-/// accepts (`minimal` is 3.5/3.6 only); its default is `medium`.
-/// Source: <https://ai.google.dev/gemini-api/docs/generate-content/thinking> (checked 2026-10-08).
+/// Registry presets that pin a thinking level. `low` is the lowest level Gemini 3.8 Flash accepts
+/// (`minimal` is 3.5/3.6 only; its default is `medium`); Gemini 4 Hydrogen defaults to `high`.
+/// Source: <https://aistudio.google.com/docs/thinking> (checked 2026-12-01).
 fn thinking_level(model: &str) -> Option<&'static str> {
     match model {
-        "3.8-flash-low" => Some("low"),
+        "3.8-flash-low" | "4-hydrogen-low" => Some("low"),
         _ => None,
     }
 }
@@ -843,8 +844,9 @@ fn response_text(wire: &GenerateContentResponse) -> Result<String> {
 
 /// Public list prices in USD per 1M tokens (paid tier), used to fill `usage.provider_cost_usd`
 /// exactly from `usageMetadata` instead of the per-page estimate in `pricing.json`.
-/// Source: <https://ai.google.dev/gemini-api/docs/pricing> (checked 2026-09-11; Gemini 3 Flash preview
-/// added 2026-10-08).
+/// Source: <https://aistudio.google.com/docs/pricing> (checked 2026-12-01). Deprecated ids that Google
+/// now routes to another model are priced at that model's rate
+/// (<https://aistudio.google.com/docs/deprecations>).
 struct TokenPrice {
     input: f64,
     output: f64,
@@ -854,13 +856,19 @@ struct TokenPrice {
 
 fn token_price(model: &str) -> Option<TokenPrice> {
     Some(match model {
+        "4-hydrogen" | "4-hydrogen-low" => TokenPrice { input: 1.50, output: 7.50, long: None },
+        "4-neon" => TokenPrice { input: 3.00, output: 15.00, long: None },
+        // Routed to gemini-3.5-flash-lite since 2026-12-01.
         "2.5-flash" => TokenPrice { input: 0.30, output: 2.50, long: None },
-        "2.5-pro" => TokenPrice { input: 1.25, output: 10.00, long: Some((200_000, 2.50, 15.00)) },
+        // Routed to gemini-3.8-flash.
+        "2.5-pro" => TokenPrice { input: 0.75, output: 3.75, long: None },
         "2.5-flash-lite" => TokenPrice { input: 0.10, output: 0.40, long: None },
-        "3.5-flash" => TokenPrice { input: 1.50, output: 9.00, long: None },
         "3.5-flash-lite" => TokenPrice { input: 0.30, output: 2.50, long: None },
-        // Introductory pricing through 2026-12-31; the list rate doubles to 1.50 / 7.50 after that.
-        "3.8-flash" | "3.8-flash-low" => TokenPrice { input: 0.75, output: 3.75, long: None },
+        // Introductory pricing through 2026-12-31; the list rate doubles to 1.50 / 7.50 on
+        // 2027-01-01. `3.5-flash` is routed to gemini-3.6-flash (deprecated 2026-10-08).
+        "3.8-flash" | "3.8-flash-low" | "3.6-flash" | "3.5-flash" => {
+            TokenPrice { input: 0.75, output: 3.75, long: None }
+        }
         "3-flash-preview" => TokenPrice { input: 0.50, output: 3.00, long: None },
         _ => return None,
     })
@@ -886,6 +894,18 @@ mod tests {
         let raw = std::fs::read_to_string(format!("{}/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR")))
             .expect("fixture exists");
         serde_json::from_str(&raw).expect("fixture parses")
+    }
+
+    /// A redacted live response (gemini-4-hydrogen, two-page synthetic PDF), thinking tokens included.
+    #[test]
+    fn normalizes_a_live_response() {
+        let wire = fixture("gemini_parse_live.json");
+        let resp = normalize_parse(&wire, OutputFormat::Markdown, "4-hydrogen", "gemini-4-hydrogen", Some(2)).unwrap();
+        assert_eq!(resp.usage.pages, 2);
+        assert!(resp.pages[0].markdown.contains("A Short History of the Harbor"), "{}", resp.pages[0].markdown);
+        // Thinking is billed as output: 1623 * $1.50/1M + (406 + 1686) * $7.50/1M.
+        let cost = resp.usage.provider_cost_usd.unwrap();
+        assert!((cost - (1623.0 * 1.50 + (406.0 + 1686.0) * 7.50) / 1e6).abs() < 1e-12, "{cost}");
     }
 
     #[test]
@@ -1134,6 +1154,35 @@ mod tests {
     }
 
     #[test]
+    fn hydrogen_low_preset_calls_gemini_4_hydrogen_with_thinking_level_low() {
+        let req = DocumentRequest::from_path("a.pdf");
+        assert_eq!(api_model(&req, "4-hydrogen"), "gemini-4-hydrogen");
+        assert_eq!(api_model(&req, "4-hydrogen-low"), "gemini-4-hydrogen");
+        assert_eq!(api_model(&req, "3.6-flash"), "gemini-3.6-flash");
+        assert_eq!(api_model(&req, "4-neon"), "gemini-4-neon");
+        // Deprecated ids are sent unchanged; Google routes them.
+        assert_eq!(api_model(&req, "2.5-flash"), "gemini-2.5-flash");
+        assert_eq!(thinking_level("4-hydrogen"), None, "the plain model keeps Google's default level");
+        let call = Call {
+            api_key: "k".into(),
+            base: DEFAULT_BASE.into(),
+            api_model: api_model(&req, "4-hydrogen-low"),
+            thinking_level: thinking_level("4-hydrogen-low"),
+            deadline: Deadline::new(10.0),
+            retry: Retry::new(0),
+        };
+        let source = Source::Inline { data: bytes::Bytes::from_static(b"%PDF-1.4"), mime: "application/pdf".into() };
+        let body = call.body(&source, "p".into(), pages_schema(), &req);
+        assert_eq!(body["generationConfig"]["thinkingConfig"], json!({"thinkingLevel": "low"}));
+        let plain =
+            Call { api_model: api_model(&req, "4-hydrogen"), thinking_level: thinking_level("4-hydrogen"), ..call };
+        let body = plain.body(&source, "p".into(), pages_schema(), &req);
+        assert!(body["generationConfig"].get("thinkingConfig").is_none(), "{body}");
+        let u = UsageMetadata { prompt_token_count: 1000, candidates_token_count: 100, ..Default::default() };
+        assert_eq!(token_cost("4-hydrogen-low", &u), token_cost("4-hydrogen", &u));
+    }
+
+    #[test]
     fn prompt_mentions_pages_only_for_pdfs() {
         let pdf = Source::Inline { data: bytes::Bytes::new(), mime: "application/pdf".into() };
         let png = Source::Inline { data: bytes::Bytes::new(), mime: "image/png".into() };
@@ -1193,8 +1242,12 @@ mod tests {
         assert!((token_cost("2.5-flash", &u).unwrap() - (1000.0 * 0.30 + 500.0 * 2.50) / 1e6).abs() < 1e-12);
         let thinking = UsageMetadata { thoughts_token_count: 400, ..u.clone() };
         assert!(token_cost("2.5-flash", &thinking).unwrap() > token_cost("2.5-flash", &u).unwrap());
+        // 2.5-pro is routed to gemini-3.8-flash and billed at its flat rate (no long-prompt tier).
         let long = UsageMetadata { prompt_token_count: 250_000, candidates_token_count: 100, ..Default::default() };
-        assert!((token_cost("2.5-pro", &long).unwrap() - (250_000.0 * 2.50 + 100.0 * 15.00) / 1e6).abs() < 1e-9);
+        assert!((token_cost("2.5-pro", &long).unwrap() - (250_000.0 * 0.75 + 100.0 * 3.75) / 1e6).abs() < 1e-9);
+        assert_eq!(token_cost("3.5-flash", &u), token_cost("3.6-flash", &u));
+        assert!((token_cost("4-hydrogen", &u).unwrap() - (1000.0 * 1.50 + 500.0 * 7.50) / 1e6).abs() < 1e-12);
+        assert!((token_cost("4-neon", &u).unwrap() - (1000.0 * 3.00 + 500.0 * 15.00) / 1e6).abs() < 1e-12);
         assert_eq!(token_cost("4.0-nope", &u), None);
     }
 
@@ -1409,7 +1462,7 @@ mod live {
             return;
         }
         let req = DocumentRequest::from_path(format!("{DOCS}/invoice_001.png")).timeout_secs(180.0);
-        let resp = Gemini.parse(&req, "2.5-flash").await.expect("parse succeeds");
+        let resp = Gemini.parse(&req, "4-hydrogen").await.expect("parse succeeds");
         eprintln!("pages={} cost={:?} md:\n{}", resp.pages.len(), resp.usage.provider_cost_usd, resp.markdown);
         assert_eq!(resp.pages.len(), 1);
         assert_eq!(resp.usage.pages, 1);
@@ -1425,7 +1478,7 @@ mod live {
             return;
         }
         let req = DocumentRequest::from_path(format!("{DOCS}/multipage_001.pdf")).timeout_secs(180.0);
-        let resp = Gemini.parse(&req, "2.5-flash").await.expect("parse succeeds");
+        let resp = Gemini.parse(&req, "4-hydrogen").await.expect("parse succeeds");
         eprintln!("pages={} cost={:?}", resp.pages.len(), resp.usage.provider_cost_usd);
         assert_eq!(resp.pages.len(), 2, "the PDF has two pages and the schema keeps them apart");
         assert_eq!(resp.pages[1].page_number, 2);
@@ -1441,7 +1494,7 @@ mod live {
             return;
         }
         let req = DocumentRequest::from_path(format!("{DOCS}/multipage_001.pdf")).pages("2").timeout_secs(180.0);
-        let resp = Gemini.parse(&req, "2.5-flash").await.expect("parse succeeds");
+        let resp = Gemini.parse(&req, "4-hydrogen").await.expect("parse succeeds");
         assert_eq!(resp.pages.len(), 1, "best-effort page selection via the prompt");
         assert_eq!(resp.pages[0].page_number, 2);
     }
@@ -1453,7 +1506,7 @@ mod live {
             return;
         }
         let req = DocumentRequest::from_path(format!("{DOCS}/invoice_001.png")).timeout_secs(180.0);
-        let resp = Gemini.ocr(&req, "2.5-flash-lite").await.expect("ocr succeeds");
+        let resp = Gemini.ocr(&req, "3.5-flash-lite").await.expect("ocr succeeds");
         assert_eq!(resp.metadata["puffinparse_derived_from"], json!("parse"));
         assert!(!resp.pages[0].lines.is_empty());
         assert!(resp.text.contains("Cedar Ridge Supply"));
@@ -1486,7 +1539,7 @@ mod live {
         });
         let doc = DocumentRequest::from_path(format!("{DOCS}/invoice_001.png")).timeout_secs(180.0);
         let req = ExtractRequest::new(doc, schema).instructions("Amounts are in USD.");
-        let resp = Gemini.extract(&req, "2.5-flash").await.expect("extract succeeds");
+        let resp = Gemini.extract(&req, "4-hydrogen").await.expect("extract succeeds");
         eprintln!("data={}", serde_json::to_string_pretty(&resp.data).unwrap());
         assert_eq!(resp.data["invoice_number"], "INV-9865");
         assert!((resp.data["total_due"].as_f64().unwrap() - 14667.43).abs() < 0.01);

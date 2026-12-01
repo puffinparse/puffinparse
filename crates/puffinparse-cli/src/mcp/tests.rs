@@ -44,19 +44,25 @@ async fn mock() -> String {
 }
 
 /// Config routing mistral models to the mock: `ocr-latest` → ok, `ocr-4-1` → annotation,
-/// `ocr-2512` → 500, `ocr-4-0` → 401; the provider-level entry points at `/slow` (30 s).
+/// `ocr-2512` → 500; the provider-level entry points at `/slow` (30 s). See [`mock_config_unauth`]
+/// for a 401.
 async fn mock_config() -> Config {
     let base = mock().await;
     let mut cfg = Config { max_retries: 0, timeout_secs: 60.0, ..Config::default() };
-    for (model, route) in [
-        ("mistral/ocr-latest", "ok"),
-        ("mistral/ocr-4-1", "ann"),
-        ("mistral/ocr-2512", "fail"),
-        ("mistral/ocr-4-0", "unauth"),
-        ("mistral", "slow"),
-    ] {
+    for (model, route) in
+        [("mistral/ocr-latest", "ok"), ("mistral/ocr-4-1", "ann"), ("mistral/ocr-2512", "fail"), ("mistral", "slow")]
+    {
         cfg.endpoints.insert(model.into(), (format!("{base}/{route}"), TEST_KEY.into()));
     }
+    cfg
+}
+
+/// [`mock_config`] with `ocr-4-1` routed to the 401 endpoint instead of the annotation one.
+async fn mock_config_unauth() -> Config {
+    let mut cfg = mock_config().await;
+    let ok = cfg.endpoints["mistral/ocr-latest"].0.clone();
+    let base = ok.strip_suffix("/ok").expect("ok route").to_string();
+    cfg.endpoints.insert("mistral/ocr-4-1".into(), (format!("{base}/unauth"), TEST_KEY.into()));
     cfg
 }
 
@@ -400,11 +406,11 @@ async fn parse_ocr_and_extract_through_the_mock() {
 
 #[tokio::test]
 async fn provider_failures_are_tool_errors() {
-    let mut c = Client::start(mock_config().await);
+    let mut c = Client::start(mock_config_unauth().await);
     c.initialize("2025-11-25").await;
     let file = temp_png("errors");
 
-    let r = c.call(1, "parse", json!({ "file": file, "model": "mistral/ocr-4-0" })).await;
+    let r = c.call(1, "parse", json!({ "file": file, "model": "mistral/ocr-4-1" })).await;
     assert_eq!(r["isError"], true);
     assert!(r.get("structuredContent").is_none());
     let t = text(&r);
@@ -423,7 +429,7 @@ async fn provider_failures_are_tool_errors() {
 
 #[tokio::test]
 async fn compare_runs_models_concurrently_and_reports_each() {
-    let mut c = Client::start(mock_config().await);
+    let mut c = Client::start(mock_config_unauth().await);
     c.initialize("2025-11-25").await;
     let file = temp_png("compare");
 
@@ -457,7 +463,7 @@ async fn compare_runs_models_concurrently_and_reports_each() {
 
     // Every model failing makes the whole call an error, still with per-model detail.
     let r = c
-        .call(2, "compare", json!({ "file": file, "models": ["mistral/ocr-2512", "mistral/ocr-4-0"], "mode": "ocr" }))
+        .call(2, "compare", json!({ "file": file, "models": ["mistral/ocr-2512", "mistral/ocr-4-1"], "mode": "ocr" }))
         .await;
     assert_eq!(r["isError"], true);
     assert_eq!(r["structuredContent"]["failed"], 2);

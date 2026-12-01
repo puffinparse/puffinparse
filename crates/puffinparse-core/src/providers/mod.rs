@@ -6,6 +6,7 @@ pub mod reducto;
 // Providers below are being implemented in parallel; each file is owned by one contributor.
 pub mod anthropic;
 pub mod azure;
+pub mod azure_openai;
 pub mod datalab;
 pub mod gemini;
 pub mod google_documentai;
@@ -18,7 +19,7 @@ pub mod opendocrouter;
 pub mod textract;
 pub mod unstructured;
 pub mod upstage;
-// Shared helpers for the vision-LLM providers (gemini, openai, anthropic).
+// Shared helpers for the vision-LLM providers (gemini, openai, azure_openai, anthropic).
 pub(crate) mod vlm;
 // Self-hosted / local engines (no API key).
 pub mod docling;
@@ -42,6 +43,7 @@ pub fn build(name: &str) -> Result<Arc<dyn Provider>> {
         "textract" => Ok(Arc::new(textract::Textract)),
         "gemini" => Ok(Arc::new(gemini::Gemini)),
         "openai" => Ok(Arc::new(openai::OpenAi)),
+        "azure_openai" => Ok(Arc::new(azure_openai::AzureOpenAi)),
         "anthropic" => Ok(Arc::new(anthropic::Anthropic)),
         "mathpix" => Ok(Arc::new(mathpix::Mathpix)),
         "datalab" => Ok(Arc::new(datalab::Datalab)),

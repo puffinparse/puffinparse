@@ -156,9 +156,10 @@ an `input_error` before any request.
 
 ## 6. Gotchas
 
-* **10-page limit.** By default the serving layer processes only the first 10 pages of a PDF or
-  multi-page TIFF. Set `Serving: extra: max_num_input_imgs: null` in the pipeline config to lift
-  it; PuffinParse flags truncation in `metadata.paddleocr_pages_truncated`.
+* **Page limit.** Current PaddleOCR serving processes the whole PDF or multi-page TIFF by default.
+  A pipeline config can still cap it with `Serving: extra: max_num_input_imgs: <n>` (older
+  releases defaulted to 10); PuffinParse flags any truncation in
+  `metadata.paddleocr_pages_truncated`.
 * **Two servers.** `ocr` and `parse` hit different pipelines. If only the OCR pipeline is
   running, `parse` gets a 404; set `PADDLEOCR_PARSE_BASE_URL`. `paddleocr/vl` is a third server
   (`PADDLEOCR_VL_BASE_URL`); its `ocr` is derived from `parse` because the PaddleOCR-VL pipeline has

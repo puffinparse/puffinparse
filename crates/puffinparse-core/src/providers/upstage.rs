@@ -2,7 +2,7 @@
 //!
 //! Flow (sync, ≤ 100 pages): `POST /v1/document-digitization` as `multipart/form-data` with the
 //! `document` file part and `model=document-parse`. With `provider_options.async = true` (up to
-//! 1 000 pages): `POST /v1/document-digitization/async` → `{request_id}`, poll
+//! 2 000 pages): `POST /v1/document-digitization/async` → `{request_id}`, poll
 //! `GET /v1/document-digitization/requests/{id}` until `completed`, then download every batch's
 //! `download_url` (each holds the same JSON shape as the sync response) and concatenate them.
 //!

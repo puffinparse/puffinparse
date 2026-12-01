@@ -1,0 +1,65 @@
+{
+  "id": "resp_00000000000000000000000000000000",
+  "object": "response",
+  "created_at": 1795996800,
+  "status": "completed",
+  "background": false,
+  "content_filters": null,
+  "error": null,
+  "incomplete_details": null,
+  "instructions": null,
+  "max_output_tokens": 32000,
+  "model": "gpt-5.6-luna",
+  "output": [
+    {
+      "id": "rs_00000000000000000000000000000000",
+      "type": "reasoning",
+      "summary": []
+    },
+    {
+      "id": "msg_00000000000000000000000000000000",
+      "type": "message",
+      "status": "completed",
+      "role": "assistant",
+      "content": [
+        {
+          "type": "output_text",
+          "annotations": [],
+          "logprobs": [],
+          "text": "{\"pages\":[{\"page_number\":1,\"markdown\":\"# Quarterly Report\\n\\nRevenue grew 12% year over year.\\n\\nPrepared by the finance team.\"},{\"page_number\":2,\"markdown\":\"## Regional Totals\\n\\n| Region | Q3 | Q4 |\\n| --- | --- | --- |\\n| North | 1,200 | 1,350 |\\n| South | 980 | 1,040 |\"}]}"
+        }
+      ]
+    }
+  ],
+  "parallel_tool_calls": true,
+  "previous_response_id": null,
+  "prompt_cache_key": null,
+  "reasoning": { "effort": "low", "summary": null },
+  "safety_identifier": null,
+  "service_tier": "default",
+  "store": false,
+  "temperature": 1.0,
+  "text": {
+    "format": {
+      "type": "json_schema",
+      "description": null,
+      "name": "puffinparse_pages",
+      "schema": { "type": "object" },
+      "strict": true
+    },
+    "verbosity": "medium"
+  },
+  "tool_choice": "auto",
+  "tools": [],
+  "top_p": 1.0,
+  "truncation": "disabled",
+  "usage": {
+    "input_tokens": 2840,
+    "input_tokens_details": { "cached_tokens": 0 },
+    "output_tokens": 366,
+    "output_tokens_details": { "reasoning_tokens": 48 },
+    "total_tokens": 3206
+  },
+  "user": null,
+  "metadata": {}
+}

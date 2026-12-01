@@ -1,5 +1,8 @@
 # Azure AI Document Intelligence
 
+Microsoft now names the service **Azure Document Intelligence in Foundry Tools**; the API, keys and
+endpoints are unchanged.
+
 > **Status: docs-only.** Implemented from Azure's published API documentation and tested
 > against fixture payloads built from it. It has not yet been run against the live API, so
 > expect wire-format differences. Help verify it: [issue #10](https://github.com/ajinkyashejul/puffinparse/issues/10).
@@ -12,7 +15,7 @@
 | Base URL | **none built in** — Azure endpoints are per resource. `AZURE_DOCUMENT_INTELLIGENCE_ENDPOINT` (or `base_url` on the request), e.g. `https://<resource>.cognitiveservices.azure.com` or `https://<region>.api.cognitive.microsoft.com`. `base_url` *is* the endpoint. |
 | API key | `AZURE_DOCUMENT_INTELLIGENCE_KEY` (or `api_key` on the request) — sent as the `Ocp-Apim-Subscription-Key` header |
 | Docs | <https://learn.microsoft.com/azure/ai-services/document-intelligence/> |
-| API version | **`2024-11-30`** (v4.0 GA), pinned by PuffinParse as the `api-version` query parameter (`azure::API_VERSION`) |
+| API version | **`2024-11-30`** (v4.0 GA, still current as of 2026-12-01), pinned by PuffinParse as the `api-version` query parameter (`azure::API_VERSION`) |
 | Checked against | 2026-09-11 — **against the published REST reference only**; no Azure resource was available when this provider was written, so the fixtures are built from the documented response schema, not captured from a live call. The `#[ignore]`d live tests in `providers/azure.rs` are the check to run once a key exists. |
 | Implementation | `crates/puffinparse-core/src/providers/azure.rs` |
 | Modes | `parse`, `ocr`, `extract` |
@@ -49,8 +52,9 @@ September 2026). Not modelled by `cost_usd`:
   a silent truncation, not an error.
 
 `provider_options.model_id` overrides the `modelId` for *any* model name, which is also how you reach
-prebuilt models PuffinParse does not list (`prebuilt-document`, `prebuilt-tax.us.1098`,
-`prebuilt-healthInsuranceCard.us`, `prebuilt-contract`, …). Pricing then falls back to the price of
+prebuilt models PuffinParse does not list (`prebuilt-tax.us.1098`,
+`prebuilt-healthInsuranceCard.us`, `prebuilt-contract`, …). For generic key-value extraction use
+`prebuilt-layout` with `features=keyValuePairs` rather than the deprecated `prebuilt-document`. Pricing then falls back to the price of
 the PuffinParse model you named, so pick `azure/custom` for custom models and `azure/invoice` for other
 prebuilt extraction models to keep the cost estimate honest.
 

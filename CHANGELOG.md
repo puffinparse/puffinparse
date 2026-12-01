@@ -36,6 +36,15 @@ Python package `puffinparse` share a single version. Entries before the rename s
   the `find_best_model` prompt now anonymizes by replacement, has the agent check the copies, and
   treats `known_answers` as the main accuracy measure.
 
+- An `azure_openai` provider (alias `aoai`) for Azure OpenAI deployments, through the v1
+  Responses API (`POST {AZURE_OPENAI_ENDPOINT}/openai/v1/responses`, `api-key` header). The model
+  part is your deployment name with its case kept, `azure_openai/<deployment-name>`; any name of
+  1–64 characters from `A-Z a-z 0-9 . _ -` is accepted. Request and response handling is the
+  OpenAI provider's, shared rather than copied. Set `AZURE_OPENAI_MODEL` (or
+  `provider_options.base_model`) to the OpenAI model a deployment runs to price it at OpenAI's
+  per-token list price; without it the cost is unknown and `eval run` asks for a spending cap.
+  Live-verified against a GlobalStandard deployment (parse of a PDF and extraction from an image).
+  See ADR-29.
 - Finding the best model takes one sentence to your agent ("use puffinparse to find the best model for
   our documents in ~/docs"). The agent no longer asks about volume, budget, error tolerance, which
   models or how to pay: it shortlists from what it sees and what you said, and asks once to approve
@@ -63,6 +72,12 @@ Python package `puffinparse` share a single version. Entries before the rename s
   (`eval run` now saves `<doc>.json` next to `<doc>.md`), a diff against another model, side-by-side
   comparison and the verdict form. The website viewer gains a Rendered / Markdown switch for model
   output. See ADR-28.
+- The results viewer (website and `eval view`) is one review screen on wide displays: page and
+  output side by side with a draggable divider, page zoom, and a **Blocks** tab whose cards are
+  linked both ways to their boxes on the page. Hold `o` to peek at the boxes. In a local run, the
+  verdict bar stays under the output: `v` then `1`–`4` saves a verdict at once, `n` opens the next
+  unchecked output, a progress bar counts what is checked, and saving can move on automatically.
+  Diffs no longer show inline HTML tags as words.
 - Release wheels carry the `puffinparse` CLI, so `pip install puffinparse` gives the command and
   `uvx puffinparse mcp` starts the MCP server with nothing installed.
 - Website `/playground/`: pick a sample document (or, once a gateway is configured, upload a PDF or
@@ -115,6 +130,45 @@ Python package `puffinparse` share a single version. Entries before the rename s
 
 ### Changed
 
+- OpenAI, Anthropic and Gemini are now **live-verified**: their `#[ignore]`d live tests pass against
+  the real APIs, and each has a redacted live response as a fixture.
+- Provider models and list prices refreshed against each provider's published docs on 2026-12-01.
+  Per-provider details follow.
+- **OpenAI:** the default model is now `openai/gpt-6-luna` (was `gpt-5.6-luna`; OpenAI's
+  replacement, half the price). New models `gpt-6.2-astra`, `gpt-6.2-sol` and `gpt-6.1-terra`;
+  `gpt-6.1-sol` and `gpt-6-sol` are priced for `provider_options.model`. `gpt-5.6-sol` is
+  $5 / $30 per 1M tokens (was listed at $4 / $20), and `gpt-5.6-astra` left the price table.
+- **Anthropic:** the default model is now `anthropic/claude-sonnet-5-5` (was `claude-sonnet-5`;
+  same price). New model `claude-fable-5-2` ($8 / $40 per 1M tokens; requires 30-day retention).
+  Fable 5.2 and Mythos 5.2 get `tool_choice: auto`, and Fable 5 / 5.2 get `output_config.effort`.
+- **Gemini:** the default model is now `gemini/4-hydrogen` (was `2.5-flash`). New models
+  `4-hydrogen`, `4-hydrogen-low` (thinking level low), `3.6-flash` and `4-neon`. `2.5-flash`,
+  `2.5-pro` and `3.5-flash` stay registered but are deprecated: Google routes them to
+  `gemini-3.5-flash-lite`, `gemini-3.8-flash` and `gemini-3.6-flash`, and they are now priced at
+  those models' rates. Docs links point at `aistudio.google.com`.
+- **Mistral:** removed `mistral/ocr-4-0` (retired by Mistral on 2026-09-30); use `ocr-4-1`.
+- **Reducto:** `reducto/standard` and `reducto/agentic` now send `settings.model = "legacy"`, and
+  `reducto/extract` / `deep_extract` send `parsing.settings.model = "legacy"`, so they keep their
+  behaviour and price when Reducto's Parse default moves to r-1 on 2026-12-07. New model
+  `reducto/r-1-mini` ($0.001 per page).
+- **Extend:** prices follow the new $0.01 credit rate (`parse_performance` $0.02, `parse_light`
+  $0.005, `parse_auto` $0.02, `extraction_performance` $0.05, `extraction_light` $0.012 per page);
+  the docs cover the engine versions that become `latest` around 2026-12-03.
+- **LlamaParse:** `agentic_plus` parse is $0.03125 per page (25 credits, was 45) and its extract
+  $0.075; new extract-only model `llamaparse/turbo` ($0.04375 per page). Prices remain at the Pro
+  plan credit rate.
+- **Datalab:** new prices (`fast` $0.001, `balanced` $0.003, `accurate` $0.0075 per page) and a
+  new model `datalab/lite` ($0.000375 per page, text layer only).
+- **Unstructured:** prices are per strategy now (`hi_res` $0.020, `fast` $0.002 per page; `auto`
+  stays a $0.015 estimate).
+- **OpenDocRouter:** eight more router models: `google/gemini-4-argon`,
+  `meta/muse-spark-1.3-minimal`, `meta/muse-wonder-1.0-minimal`, `mistral/mistral-ocr-4-1`,
+  `mistral/mistral-ocr-4-1-annotations`, `llamaindex/ocria-1`, `lightonai/lightonocr-3-1b` and
+  `nvidia/nemotron-3.5-parse`.
+- **Docs only:** Upstage (`document-parse` now aliases `document-parse-260930`, async limit 2,000
+  pages), Landing AI (supported DPT-2 snapshots), Mathpix, Azure, Textract, Google Document AI
+  (per-document pricing of pretrained parsers), the vLLM `dots.mocr` repository move to
+  `dots-studio/dots.mocr`, and the self-hosted engine versions.
 - **Behaviour change for SDK and CLI users:** a URL input to one of the providers above that
   points at a private, loopback or link-local address now fails with `InputError`. Set
   `PUFFINPARSE_ALLOW_PRIVATE_URLS=1` in a trusted setup to allow it (process-wide; there is no
