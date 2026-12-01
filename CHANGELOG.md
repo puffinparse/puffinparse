@@ -26,8 +26,9 @@ Python package `puffinparse` share a single version. Entries before the rename s
   of the run and never equal to the value (non-ASCII values become ASCII fakes), SSN fakes stay out
   of the ITIN ranges. New: typed terms (`--terms-file`, person / household / firm / address; single
   name words such as "Wu" match where capitalised), an `account` kind (numbers right after
-  "Account", "Acct" or "A/C"), possessives ("Doe's") matched with their name, and `--update` to
-  redo a run with the same fakes and file names. `--mode redact` keeps the image-only black-box
+  "Account", "Acct" or "A/C"), possessives ("Doe's"), hyphenated names ("Smith-Doe") and names
+  hyphenated across a line matched with their name, and `--update` to redo a run with the same
+  fakes and file names. `--mode redact` keeps the image-only black-box
   copies. Replace mode needs `mutool`, poppler and Tesseract. Known limits: OCR can misread, so the
   check is a safety net and the agent still reviews copies; fakes in standard fonts; MuPDF's reading
   order puts fakes at the end of a page's text. See ADR-30.
@@ -35,7 +36,6 @@ Python package `puffinparse` share a single version. Entries before the rename s
   for checking anonymized copies. `anonymize_dataset` gains `mode`, `terms_file` and `update`, and
   the `find_best_model` prompt now anonymizes by replacement, has the agent check the copies, and
   treats `known_answers` as the main accuracy measure.
-
 - An `azure_openai` provider (alias `aoai`) for Azure OpenAI deployments, through the v1
   Responses API (`POST {AZURE_OPENAI_ENDPOINT}/openai/v1/responses`, `api-key` header). The model
   part is your deployment name with its case kept, `azure_openai/<deployment-name>`; any name of

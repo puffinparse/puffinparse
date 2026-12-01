@@ -281,7 +281,27 @@ pub fn detect_terms(words: &[PageWord], kinds: &[String], terms: &[Term]) -> Vec
         }
     };
     // Terms first: the user's own names, companies, addresses (case and punctuation ignored).
-    let normed: Vec<String> = words.iter().map(|w| term_word(&w.text)).collect();
+    // Words as compared with terms. A word hyphenated at the end of a line is joined with the
+    // first word of the next ("Whit-" / "field" is "Whitfield"), as the final check reads it.
+    let mut toks: Vec<(String, Vec<usize>)> = Vec::new();
+    let mut i = 0;
+    while i < words.len() {
+        let t = words[i].text.as_str();
+        let wraps = i + 1 < words.len()
+            && words[i + 1].line != words[i].line
+            && t.len() > 1
+            && t.ends_with('-')
+            && t[..t.len() - 1].ends_with(char::is_alphabetic)
+            && words[i + 1].text.starts_with(char::is_lowercase);
+        if wraps {
+            toks.push((term_word(&format!("{}{}", &t[..t.len() - 1], words[i + 1].text)), vec![i, i + 1]));
+            i += 2;
+        } else {
+            toks.push((term_word(t), vec![i]));
+            i += 1;
+        }
+    }
+    let normed: Vec<&str> = toks.iter().map(|(n, _)| n.as_str()).collect();
     // Longest terms first, so "Doe Family Trust" is one household, not a person plus two words.
     let mut terms: Vec<&Term> = terms.iter().collect();
     terms.sort_by_key(|t| std::cmp::Reverse(t.text.split_whitespace().count()));
@@ -291,11 +311,23 @@ pub fn detect_terms(words: &[PageWord], kinds: &[String], terms: &[Term]) -> Vec
             continue;
         }
         for start in 0..normed.len() {
-            if start + tw.len() <= normed.len()
-                && normed[start..start + tw.len()] == tw[..]
-                && (!term.cased || cased_ok(&words[start].text))
-            {
-                mark(start..start + tw.len(), &term.kind, &mut hits);
+            let first = &words[toks[start].1[0]].text;
+            let whole = start + tw.len() <= normed.len()
+                && normed[start..start + tw.len()].iter().zip(&tw).all(|(a, b)| *a == b.as_str())
+                && (!term.cased || cased_ok(first));
+            // A one-word term inside a hyphenated word ("Doe" in "Smith-Doe"): the whole word goes.
+            let part = !whole
+                && tw.len() == 1
+                && toks[start].1.len() == 1
+                && first.contains('-')
+                && first.split('-').any(|p| term_word(p) == tw[0] && (!term.cased || cased_ok(p)));
+            if whole || part {
+                let n = if whole { tw.len() } else { 1 };
+                for (_, idx) in &toks[start..start + n] {
+                    for &w in idx {
+                        mark(w..w + 1, &term.kind, &mut hits);
+                    }
+                }
             }
         }
     }
