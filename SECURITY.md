@@ -7,8 +7,8 @@ only the latest released version is supported.
 
 | Version | Supported |
 |---|---|
-| 0.1.x | ✅ |
-| < 0.1 | ❌ |
+| 0.2.x | ✅ |
+| < 0.2 | ❌ |
 
 ## Reporting a vulnerability
 
@@ -17,7 +17,7 @@ only the latest released version is supported.
 Report it privately with GitHub's private vulnerability reporting, which is
 enabled for this repository:
 
-1. Go to https://github.com/ajinkyashejul/puffinparse/security/advisories/new
+1. Go to https://github.com/puffinparse/puffinparse/security/advisories/new
    (repository → **Security** → **Report a vulnerability**).
 2. Describe the issue, the affected version or commit, and — if you can — a
    minimal reproduction and the impact you believe it has.
@@ -76,6 +76,25 @@ dependency you introduced.
   are replaced; the scored `.md` outputs are never edited.
 - Releases are published to PyPI with trusted publishing (OIDC), so no
   long-lived PyPI token exists in this repository's secrets.
+
+## Supply-chain checks
+
+- **Every pull request and push to `main`** runs `.github/workflows/supply-chain.yml`:
+  - `cargo-deny` (`deny.toml`) fails on RustSec advisories, yanked crates, licences outside a
+    permissive allow-list, and crates from anywhere but crates.io. It also runs weekly, so an
+    advisory published against a crate already in `Cargo.lock` turns CI red.
+  - GitHub's dependency review blocks a PR that adds a dependency with a known high or critical
+    vulnerability.
+  - `zizmor` audits the workflows themselves (template injection, credentials left in checkouts,
+    caches in publishing workflows).
+- **Package installs in CI** (`cargo fetch`, `pip install`, `npm ci`) go through Socket Firewall
+  Free, which refuses packages Socket has confirmed as malware. It is a closed-source proxy: it
+  sees the names of the packages CI downloads, which are public in the lockfiles anyway.
+- **Dependabot** opens update PRs for Cargo, pip, npm, GitHub Actions and Docker; every action is
+  pinned to a commit SHA.
+- **Releases** are created only from `v*` tags, which only maintainers can push (tag ruleset), and
+  the PyPI upload waits for a maintainer's approval in the `pypi` environment. Release builds use
+  no shared build cache.
 
 ## Document URLs
 

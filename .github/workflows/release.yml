@@ -38,6 +38,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - name: Cargo, pyproject and package.json agree (and match the tag)
         run: |
           cargo_v=$(cargo metadata --no-deps --format-version 1 \
@@ -59,6 +61,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: THIRD_PARTY_NOTICES.md is current and every crate has a licence text
         run: python3 scripts/third_party_notices.py --check
@@ -86,6 +90,8 @@ jobs:
         target: [x86_64, aarch64]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
@@ -105,9 +111,8 @@ jobs:
           target: ${{ matrix.target }}
           manylinux: "2_28"
           args: --release --out dist
-          sccache: "true"
-          # RUSTC_WRAPPER=sccache is passed into the container before sccache is installed there, so
-          # the CLI build that runs first must not use it.
+          # No sccache here: release builds use no shared cache (cache poisoning). `env -u` stays so the
+          # CLI build is safe if a wrapper is ever set again.
           before-script-linux: env -u RUSTC_WRAPPER python3 scripts/stage_cli_for_wheel.py --target ${{ matrix.target }}-unknown-linux-gnu
 
       - name: Wheel carries the licence files and the CLI
@@ -132,6 +137,8 @@ jobs:
         target: [x86_64, aarch64]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
@@ -150,7 +157,6 @@ jobs:
         with:
           target: ${{ matrix.target }}
           args: --release --out dist
-          sccache: "true"
 
       - name: Wheel carries the licence files and the CLI
         shell: bash
@@ -170,6 +176,8 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
@@ -189,7 +197,6 @@ jobs:
         with:
           target: x64
           args: --release --out dist
-          sccache: "true"
 
       - name: Wheel carries the licence files and the CLI
         shell: bash
@@ -209,6 +216,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Fetch THIRD_PARTY_LICENSES.txt
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
@@ -262,16 +271,14 @@ jobs:
             archive: zip
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable
         with:
           toolchain: stable
           targets: ${{ matrix.target }}
-
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-        with:
-          key: ${{ matrix.target }}
 
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
@@ -345,6 +352,8 @@ jobs:
         working-directory: js
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable
@@ -352,15 +361,10 @@ jobs:
           toolchain: stable
           targets: ${{ matrix.target }}
 
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-        with:
-          key: node-${{ matrix.target }}
-
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "22"
-          cache: npm
-          cache-dependency-path: js/package-lock.json
+          package-manager-cache: false
 
       - run: npm ci
 
@@ -415,6 +419,8 @@ jobs:
       IMAGE: ghcr.io/${{ github.repository }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Platform slug
         env:
@@ -606,14 +612,17 @@ jobs:
         working-directory: js
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "22"
           registry-url: https://registry.npmjs.org
+          package-manager-cache: false
 
       - name: npm with trusted-publishing support
-        run: npm install -g npm@latest && npm --version
+        run: npm install -g npm@11.21.3 && npm --version
 
       - run: npm ci
 
@@ -700,6 +709,8 @@ jobs:
       id-token: write
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable
         with:
