@@ -18,9 +18,9 @@ import asyncio
 import inspect
 import logging
 import os
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Callable
 from pathlib import Path
-from typing import Any, Callable, Literal, Optional, TypeVar, Union, overload
+from typing import Any, Literal, Optional, TypeVar, Union, overload
 
 from . import _core
 from .exceptions import BadRequestError, InputError, PuffinParseError, UnsupportedModelError, from_core

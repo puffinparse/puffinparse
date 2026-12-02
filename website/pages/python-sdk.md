@@ -1,6 +1,6 @@
 # Python SDK
 
-`pip install puffinparse` — Python 3.9+, fully typed (`py.typed`, `mypy --strict` clean). The package is
+`pip install puffinparse` — Python 3.10+, fully typed (`py.typed`, `mypy --strict` clean). The package is
 a thin, typed wrapper over the Rust core (`puffinparse._core`); no provider logic lives in Python.
 
 Everything below is the public surface exported from `puffinparse.__all__`.

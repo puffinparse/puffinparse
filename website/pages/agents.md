@@ -12,7 +12,7 @@ map for agents is `https://puffinparse.com/llms.txt`.
 ## Install
 
 ```bash
-pip install puffinparse                       # Python 3.9+, wheel bundles the Rust core
+pip install puffinparse                       # Python 3.10+, wheel bundles the Rust core
 cargo install --git https://github.com/ajinkyashejul/puffinparse puffinparse-cli   # the `puffinparse` CLI
 ```
 
