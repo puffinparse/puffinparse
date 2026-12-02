@@ -15,7 +15,7 @@
 | Model string | `azure_openai/<deployment-name>`: **your Azure deployment name**, not an OpenAI model id |
 | Endpoint | `AZURE_OPENAI_ENDPOINT`, e.g. `https://<resource>.openai.azure.com` or `https://<resource>.cognitiveservices.azure.com` (override: `base_url` on the request). No default. A trailing `/`, `/openai` or `/openai/v1` is tolerated. |
 | API key | `AZURE_OPENAI_API_KEY` (or `api_key` on the request), sent as the `api-key` header |
-| Base model (optional) | `AZURE_OPENAI_MODEL` or `provider_options.base_model`: the OpenAI model the deployment runs, e.g. `gpt-5.6-luna`. Used for pricing and sampling only. |
+| Base model (optional) | `provider_options.base_model`, `AZURE_OPENAI_MODEL` (one model, or `deployment=model,...` per deployment), or a deployment named after its model: the OpenAI model the deployment runs, e.g. `gpt-5.6-luna`. Used for pricing and sampling only. |
 | Docs | <https://learn.microsoft.com/azure/ai-foundry/openai/how-to/responses> |
 | Endpoint called | `POST {endpoint}/openai/v1/responses`: the v1 Responses API, no `api-version` parameter. One synchronous call per document, no polling. |
 | Modes | `parse`, `ocr` (derived from `parse`), `extract` |
@@ -44,13 +44,26 @@ case-insensitive as usual. `puffinparse models` lists the provider once, as
 `azure_openai/<deployment>`; a bare `azure_openai`, or that placeholder itself, is rejected with an
 `input` error asking for the real name before any request is made.
 
-**Pricing.** A deployment name does not say which model it runs, so PuffinParse needs to be told:
+**Pricing.** A deployment name does not say which model it runs, so PuffinParse needs to be told,
+or to be able to read it off the name. The base model is the first of:
 
-* `AZURE_OPENAI_MODEL=gpt-5.6-luna` in the environment prices every `azure_openai/*` model as that
-  OpenAI model: the per-page estimate (`estimate_cost`, `eval run` budgets) and the exact call cost.
-* `provider_options={"base_model": "gpt-5.6-luna"}` sets it for one call and wins over the
-  environment. It affects the call's cost, not the up-front estimate. It is consumed by PuffinParse
-  and never sent to Azure.
+1. `provider_options={"base_model": "gpt-5.6-luna"}`, for one call. It affects the call's cost,
+   not the up-front estimate. It is consumed by PuffinParse and never sent to Azure.
+2. The deployment's own entry in `AZURE_OPENAI_MODEL`, which takes comma-separated
+   `deployment=model` pairs: `AZURE_OPENAI_MODEL=Sol-Prod=gpt-6.1-sol,Terra-Eu=gpt-6.1-terra`.
+   Deployment names keep their case, as in the model string.
+3. The bare model in `AZURE_OPENAI_MODEL`: `AZURE_OPENAI_MODEL=gpt-5.6-luna` prices every
+   deployment as that model, and a bare entry in a map
+   (`Sol-Prod=gpt-6.1-sol,gpt-6-luna`) does the same for the deployments without one of their own.
+   At most one bare entry.
+4. The deployment name itself, lowercased, when it is an OpenAI model id in the table below: a
+   deployment named `gpt-6.1-sol` (or `GPT-6.1-Sol`) is priced as `gpt-6.1-sol` with nothing set.
+
+The environment variable (2 and 3) and the name (4) price both the per-page estimate
+(`estimate_cost`, `eval run` budgets) and the exact call cost, so an `eval run` comparing three
+deployments prices each at its own model. A malformed `AZURE_OPENAI_MODEL` (two bare entries, an
+empty model, an invalid deployment name, a deployment listed twice) is an `input` error on every
+`azure_openai` call and when `eval run` plans, never a silent fallback.
 * The name must be in the OpenAI provider's per-token table (`PRICES` in `openai.rs`: gpt-6,
   gpt-5.x, gpt-4.1 and gpt-4o series); an `openai/` prefix is accepted. The estimate is the same
   ~1,500 input + ~700 output tokens per page as `openai/*`; the call cost uses the real
@@ -163,8 +176,10 @@ when you create it.
 * **The model is the deployment name, case kept.** `azure_openai/prod-luna` and
   `azure_openai/Prod-Luna` are different deployments to Azure. Every other provider's model ids are
   lowercased; this one is not.
-* **Pricing needs a base model** (§2). Without `AZURE_OPENAI_MODEL`, `base_model` or a
-  `set_pricing` entry the cost is `None`, and `eval run` refuses the deployment.
+* **Pricing needs a base model** (§2). Without `AZURE_OPENAI_MODEL`, `base_model`, a deployment
+  named after its model or a `set_pricing` entry the cost is `None`, and `eval run` refuses the
+  deployment. A bare `AZURE_OPENAI_MODEL` applies to every deployment, including one named after a
+  different model; give that one its own `deployment=model` entry.
 * **Without a known base model no sampling field is sent** (§3), so a reasoning deployment runs at
   its default effort, which can cost more output tokens than the OpenAI provider's `low`. A base model
   PuffinParse does not know (a fine-tune, a typo) is treated the same way.
@@ -205,6 +220,9 @@ export AZURE_OPENAI_ENDPOINT=https://my-resource.openai.azure.com
 export AZURE_OPENAI_API_KEY=...
 export AZURE_OPENAI_MODEL=gpt-5.6-luna      # optional: pricing
 puffinparse parse report.pdf -m azure_openai/Prod-Luna
+
+# Several deployments, each priced as its own model (a bare entry covers the rest):
+export AZURE_OPENAI_MODEL=Sol-Prod=gpt-6.1-sol,Terra-Eu=gpt-6.1-terra,gpt-6-luna
 ```
 
 ## 8. Links
