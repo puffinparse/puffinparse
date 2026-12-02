@@ -239,9 +239,14 @@ consistent fake of the same shape:
   nobody listed and no pattern finds is not looked for. OCR can misread, so the agent still reads
   a few copies. With `debug`, a failed copy and what failed in it are kept in the private folder
   below for you to look at.
-- Phone numbers are found only in a phone shape (`(415) 555-0134`, `415-555-0134`,
-  `415.555.0134`, `415 555 0134`, ten plain digits, or `+` and 8 to 15 digits), never in a word
-  with a thousands comma or cents, so a statement's amount columns are left as they are.
+- Phone numbers are found in the shapes they are written in (`(415) 555-0134`, `415/555-0134`,
+  `415 - 555 - 0134`, ten plain digits, `+` and 8 to 15 digits, national numbers starting with `0`
+  or `00`, and any 7 to 15 digits after "Tel", "Phone", "Fax" and the like), SSNs with or without
+  dashes, and numbers with a label glued on (`SSN:123-45-6789`, `Acct#88412093`, the label stays);
+  never in a word with a thousands comma or cents, so a statement's amount columns are left as
+  they are.
+- A JPEG kept on the text route loses its EXIF, XMP, IPTC and comment segments (author, copyright,
+  captions); a PDF with JPEG 2000 images goes through OCR instead.
 - Copies are named `doc-0001.pdf`, `doc-0002.pdf`, ...: no file name carries personal data, and no
   report or tool result names the original files.
 - Each copy gets an answer key, `<copy>.answers.json`, listing the fakes inserted.
@@ -255,7 +260,8 @@ Names are only found if you list them: pass `terms`, or a terms file with one li
 document and one per document (`{"terms": [...], "documents": {"<file>": [...]}}`, each term a
 string or `{"text": "...", "type": "person|household|firm|address|term"}`). A long list of names
 (every client, say) goes in a `roster` file of the same format: each document gets the names that
-occur in it, and every copy is checked for every roster name of two or more words. The agent then
+occur in it, also written surname first, in capitals or with a middle initial ("DOE, JANE",
+"Jane Q. Doe"), and every copy is checked for every roster name of two or more words. The agent then
 reads a few copies with `document_text`, adds anything it finds that still looks real, and runs
 again with `update` (same fakes; documents whose source, terms and settings did not change keep
 their copy). It reads the copies, not your originals, unless you tell it it may.

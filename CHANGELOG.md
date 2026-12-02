@@ -33,6 +33,18 @@ Python package `puffinparse` share a single version. Entries before the rename s
 - A PDF that needs a password is reported as skipped (`encrypted`) before any work; one that opens
   with an empty password is read, and its copy is written without encryption.
 - Fakes side by side in MuPDF's text are no longer joined by the check into one unknown value.
+- More real values are found, by the edit and the check alike: SSNs without dashes ("123 45 6789",
+  or nine digits after an SSN or taxpayer-id cue), phone numbers with `/`, a dash after the bracket
+  or spaced dashes, national numbers without `+` ("020 7946 0958", "0044 20 7946 0959"), any 7 to
+  15 digits after a phone cue word, values with a label glued on ("SSN:123-45-6789",
+  "Acct#88412093"; the label stays), and en dashes or soft hyphens in place of hyphens.
+- Roster names are also found surname first, in capitals or with a middle initial ("DOE, JANE",
+  "Jane Q. Doe", "PETROV IVAN").
+- `--update` keeps a copy only when the same build of the program made it and none of its fakes
+  has since become a real value or name word of the run.
+- The text route removes a JPEG's EXIF, XMP, IPTC / Photoshop and comment segments (the image data
+  stays as it is), sends PDFs with JPEG 2000 images through OCR, and the check reads image
+  metadata, so a copy still carrying it fails.
 
 ### Added
 
