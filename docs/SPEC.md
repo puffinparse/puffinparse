@@ -686,7 +686,7 @@ carry `kind` and `table_only`; rule files are included in the dataset `sha256`.
 - Logging: `PUFFINPARSE_LOG=debug` enables tracing in the core; Python uses
   `logging.getLogger("puffinparse")`.
 - Typing: fully typed, `py.typed` shipped; dataclasses mirror the Rust structs 1:1.
-- Build: maturin, `abi3-py39` wheels, `pip install puffinparse`.
+- Build: maturin, `abi3-py310` wheels, `pip install puffinparse`.
 
 ---
 

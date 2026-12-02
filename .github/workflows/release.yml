@@ -75,7 +75,7 @@ jobs:
   # ---------------------------------------------------------------- wheels --
   # pyproject.toml `license-files` puts LICENSE and THIRD_PARTY_* into each wheel's
   # .dist-info/licenses/ and into the sdist.
-  # One abi3 wheel per platform (pyo3 `abi3-py39`): it installs on CPython 3.9 and newer.
+  # One abi3 wheel per platform (pyo3 `abi3-py310`): it installs on CPython 3.10 and newer.
   linux:
     name: Wheel · linux-${{ matrix.target }}
     needs: [version, notices]

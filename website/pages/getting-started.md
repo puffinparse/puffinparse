@@ -11,7 +11,7 @@ and parse a document in under a minute.
 pip install puffinparse
 ```
 
-Python 3.9+. The wheel bundles the Rust core — there is no toolchain to install and no provider
+Python 3.10+. The wheel bundles the Rust core — there is no toolchain to install and no provider
 SDK to add.
 
 ### CLI

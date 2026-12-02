@@ -30,7 +30,7 @@ PuffinParse is MIT licensed; contributions are accepted under the same license.
 Prerequisites:
 
 - **Rust stable** (≥ 1.80 — the workspace `rust-version`), via [rustup](https://rustup.rs).
-- **Python 3.9+** (3.9 is the minimum we build abi3 wheels for).
+- **Python 3.10+** (3.10 is the minimum we build abi3 wheels for).
 - A C toolchain (whatever `cc` your platform ships) for the native deps.
 - **Node.js 18+** only if you work on the TypeScript SDK in `js/`.
 

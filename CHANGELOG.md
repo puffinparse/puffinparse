@@ -9,6 +9,13 @@ Python package `puffinparse` share a single version. Entries before the rename s
 
 ## [Unreleased]
 
+### Changed
+
+- Python 3.10 or newer is now required (was 3.9). Python 3.9 reached end of life in October 2025
+  and GitHub's current Ubuntu runners no longer provide it, so it could not be tested. Wheels are
+  now `abi3` from CPython 3.10 (`abi3-py310`); `pip install puffinparse` on Python 3.9 keeps
+  resolving to 0.1.x. See ADR-31.
+
 ### Added
 
 - `eval anonymize --mode replace`, now the default: personal data is replaced with consistent fakes

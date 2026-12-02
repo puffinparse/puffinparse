@@ -629,3 +629,22 @@ word of a firm or address alone is not checked (it would fail most documents); c
 ordinary words equal to a name part ("Price" of "Jane Price") are replaced too; more documents take
 the OCR route than before, losing their text layer.
 
+## ADR-31: The Python SDK supports the oldest CPython that CI can still test
+
+**Status:** accepted, 2026-12-02.
+
+**Context.** The SDK required Python 3.9 and its wheels were `abi3-py39`. Python 3.9 reached end of
+life in October 2025, and GitHub's Ubuntu 26.04 runners have no 3.9 build for `actions/setup-python`,
+so the CI job for the minimum version failed on every pull request without testing anything.
+
+**Decision.** The minimum is the oldest CPython that `actions/setup-python` still provides on
+`ubuntu-latest`, and CI tests that minimum plus a current version. Today that is 3.10:
+`requires-python = ">=3.10"`, pyo3 `abi3-py310`, ruff `py310`, mypy `python_version = "3.10"`, CI
+matrix `3.10` and `3.12`. When the runner drops a version, the minimum moves with it in a minor
+release, with a changelog entry.
+
+**Consequences.** Users on Python 3.9 stay on 0.1.x (pip picks the last release whose
+`requires-python` allows them). Python 3.10 itself reached end of life in October 2026, so the next
+step to 3.11 is expected when the runner image drops 3.10. Code may use 3.10 features (`zip(strict=)`,
+`collections.abc` generics); `Optional`/`Union` stay allowed by the ruff configuration.
+

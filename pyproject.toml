@@ -12,7 +12,7 @@ license = "MIT"
 # THIRD_PARTY_LICENSES.txt (every bundled crate's licence text), which the release workflow generates
 # with `scripts/third_party_notices.py --full` before building.
 license-files = ["LICENSE", "THIRD_PARTY_*"]
-requires-python = ">=3.9"
+requires-python = ">=3.10"
 authors = [{ name = "PuffinParse contributors" }]
 keywords = ["ocr", "document-parsing", "pdf", "reducto", "extend", "llamaparse", "benchmark"]
 classifiers = [
@@ -50,7 +50,7 @@ strip = true
 
 [tool.ruff]
 line-length = 110
-target-version = "py39"
+target-version = "py310"
 extend-exclude = ["target"]
 
 [tool.ruff.lint]
@@ -58,7 +58,7 @@ select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
 ignore = ["UP007", "UP045", "RUF012"]
 
 [tool.mypy]
-python_version = "3.9"
+python_version = "3.10"
 strict = true
 warn_unused_ignores = false
 

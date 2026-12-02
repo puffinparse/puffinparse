@@ -41,7 +41,7 @@ python -m http.server -d benchmark/site/dist 8000   # then open http://localhost
 | `--docs-url URL` | empty | Adds a "Docs" link to the header (`website/build.py` passes `/docs/`). |
 | `--base-url PATH` | page-relative | URL prefix the viewer is served from, e.g. `/benchmark-results/`. It is written into `<meta name="puffinparse-base">` and onto the `styles.css` / `app.js` tags; `app.js` prefixes every `data/` URL with it. The default keeps every URL relative to the page, which works at any path served with a trailing slash. |
 
-The build needs nothing but Python 3.9+ (plain `python benchmark/site/build.py` works). Two
+The build needs nothing but Python 3.10+ (plain `python benchmark/site/build.py` works). Two
 optional packages make PDF inputs visible without any client-side PDF library: with
 **pypdfium2** and **Pillow** (the `uv` line above; both are pip wheels) every PDF page, up to 4
 per document, is rendered 1000 px wide to `<doc>.p<n>.webp` (about 120 KB a page, ~10 MB for

@@ -141,7 +141,7 @@ def landing_jsonld(site: Site, description: str) -> str:
     """The landing page describes the software and the site (with the docs search deep link)."""
     home = site.absolute(site.base)
     docs = site.absolute(site.docs_base)
-    install = "pip install puffinparse (Python 3.9+)"
+    install = "pip install puffinparse (Python 3.10+)"
     return json_ld(
         {
             "@graph": [
@@ -159,7 +159,7 @@ def landing_jsonld(site: Site, description: str) -> str:
                     "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"},
                     "installUrl": site.absolute(site.url("getting-started")),
                     "downloadUrl": "https://pypi.org/project/puffinparse/",
-                    "softwareRequirements": "Python 3.9+ or Node.js 18+",
+                    "softwareRequirements": "Python 3.10+ or Node.js 18+",
                     "softwareHelp": {"@type": "CreativeWork", "url": docs},
                     "isAccessibleForFree": True,
                 },
