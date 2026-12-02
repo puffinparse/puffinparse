@@ -184,7 +184,7 @@ fn phone_word(w: &str) -> Option<&str> {
 fn nanp(s: &str) -> bool {
     let b = s.as_bytes();
     let digits_at = |i: usize, n: usize| i + n <= b.len() && b[i..i + n].iter().all(u8::is_ascii_digit);
-    let sep = |i: usize| matches!(b.get(i), Some(b'-' | b'.' | b' '));
+    let sep = |i: usize| matches!(b.get(i), Some(b'-' | b'.' | b' ' | b'/'));
     // Seven-digit local number.
     if b.len() == 8 && digits_at(0, 3) && matches!(b[3], b'-' | b'.') && digits_at(4, 4) {
         return true;
@@ -200,7 +200,7 @@ fn nanp(s: &str) -> bool {
             return false;
         }
         i += 5;
-        if b.get(i) == Some(&b' ') {
+        if sep(i) {
             i += 1;
         }
     } else {
@@ -230,10 +230,93 @@ fn is_phone(s: &str) -> bool {
         Some(rest) => {
             (8..=15).contains(&digits(rest))
                 && rest.starts_with(|c: char| c.is_ascii_digit() || c == '(')
-                && rest.chars().all(|c| c.is_ascii_digit() || " -.()".contains(c))
+                && rest.chars().all(|c| c.is_ascii_digit() || " -.()/".contains(c))
         }
-        None => nanp(s),
+        None => nanp(s) || national(s) || indian_mobile(s),
     }
+}
+
+/// Groups of digits in a phone-like text (runs of digits between separators).
+fn digit_groups(s: &str) -> usize {
+    s.split(|c: char| !c.is_ascii_digit()).filter(|g| !g.is_empty()).count()
+}
+
+/// A national number written without `+`: a trunk prefix 0 or an international prefix 00
+/// ("020 7946 0958", "07700 900123", "01 23 45 67 89", "0044 20 7946 0959"), 9 to 14 digits in at
+/// most five groups.
+fn national(s: &str) -> bool {
+    s.trim_start_matches('(').starts_with('0')
+        && (9..=14).contains(&digits(s))
+        && digit_groups(s) <= 5
+        && s.chars().all(|c| c.is_ascii_digit() || " -.()/".contains(c))
+}
+
+/// A ten-digit mobile number written in two groups of five, as Indian numbers are ("98765 43210").
+fn indian_mobile(s: &str) -> bool {
+    let g: Vec<&str> = s.split([' ', '-']).collect();
+    g.len() == 2
+        && g.iter().all(|x| x.len() == 5 && x.chars().all(|c| c.is_ascii_digit()))
+        && g[0].starts_with(['6', '7', '8', '9'])
+}
+
+/// Words that introduce a phone number on their line; after one, any 7 to 15 digits in at most
+/// five groups are a phone number ("Tel 98765 43210").
+const PHONE_CUES: &[&str] =
+    &["tel", "tel.", "telephone", "phone", "ph", "ph.", "mobile", "mob", "mob.", "cell", "fax", "contact", "call"];
+
+/// Words (as runs of letters) that introduce a social security or taxpayer number on their line.
+fn ssn_cue(text: &str) -> bool {
+    let t: String =
+        text.to_lowercase().chars().map(|c| if c.is_alphanumeric() || c == '#' { c } else { ' ' }).collect();
+    let w: Vec<&str> = t.split_whitespace().collect();
+    w.iter().any(|x| matches!(*x, "ssn" | "ssn#" | "ss#" | "ss" | "tin" | "itin" | "ssns"))
+        || t.contains("social security")
+        || t.contains("soc sec")
+        || t.contains("taxpayer")
+}
+
+/// Dash-like characters (en and em dash, hyphens, minus, soft hyphen) as the ASCII hyphen.
+pub fn ascii_dashes(s: &str) -> String {
+    s.chars()
+        .map(|c| {
+            if matches!(c, '\u{2010}'..='\u{2015}' | '\u{2212}' | '\u{ad}' | '\u{fe63}' | '\u{ff0d}') {
+                '-'
+            } else {
+                c
+            }
+        })
+        .collect()
+}
+
+/// The number of characters of a label glued to the front of a value: letters and dots up to a
+/// `:` or `#` ("SSN:", "Tel:", "Acct#", "SS#:"), or a bare leading `#`. The label stays as it is;
+/// the value after it is detected and replaced.
+pub fn label_len(w: &str) -> usize {
+    let chars: Vec<char> = w.chars().collect();
+    let mut k = 0;
+    while k < chars.len() && (chars[k].is_alphabetic() || chars[k] == '.') {
+        k += 1;
+    }
+    let letters = chars[..k].iter().any(|c| c.is_alphabetic());
+    let mut e = k;
+    while e < chars.len() && matches!(chars[e], ':' | '#') {
+        e += 1;
+    }
+    if (letters && e > k && e < chars.len()) || (k == 0 && e > 0 && e < chars.len()) {
+        e
+    } else {
+        0
+    }
+}
+
+/// A word as the number detectors read it: without a glued label, dashes made ASCII.
+fn numeric_view(w: &str) -> String {
+    ascii_dashes(&w.chars().skip(label_len(w)).collect::<String>())
+}
+
+/// A word that only separates the groups of a phone number ("415 - 555 - 2673").
+fn separator_word(w: &str) -> bool {
+    !w.is_empty() && w.chars().all(|c| matches!(c, '-' | '/' | '.'))
 }
 
 /// How card numbers are grouped: all in one, in fours (the last group shorter), or 4-6-5 / 4-6-4
@@ -247,8 +330,9 @@ fn card_groups(groups: &[usize]) -> bool {
     }
 }
 
-/// Phone numbers join at most this many words ("+1 (415) 555 0134").
-const PHONE_WORDS: usize = 4;
+/// Phone numbers join at most this many groups of digits ("01 23 45 67 89"), besides words that
+/// only separate them.
+const PHONE_WORDS: usize = 5;
 
 fn luhn(number: &str) -> bool {
     let ds: Vec<u32> = number.chars().filter_map(|c| c.to_digit(10)).collect();
@@ -529,20 +613,37 @@ fn detect_all(
             }
         }
     }
+    // The patterns read each word without a label glued to its front ("SSN:123-45-6789") and
+    // with dashes made ASCII; the label itself may be the cue word.
+    let raw = words;
+    let label = |i: usize| -> String { raw[i].text.chars().take(label_len(&raw[i].text)).collect() };
+    let views: Vec<PageWord> = raw.iter().map(|w| PageWord { text: numeric_view(&w.text), ..w.clone() }).collect();
+    let words = &views[..];
+    // Cue words before word `i` on its line (at most `back` of them), or its own label.
+    let cued = |i: usize, back: usize, cue: &dyn Fn(&str) -> bool| {
+        cue(&label(i))
+            || (i.saturating_sub(back)..i).rev().take_while(|&j| raw[j].line == raw[i].line).any(|j| cue(&raw[j].text))
+    };
     // Account numbers: a number shaped like one, right after a cue word ("Account", "Acct",
-    // "A/C"), with at most a "No." / "#" / "Number" between them; one word, or up to four groups
-    // of digits ("Account 1234 5678").
+    // "A/C"), with at most a "No." / "#" / "Number" between them, or glued to one ("Acct#123..");
+    // one word, or up to four groups of digits ("Account 1234 5678").
     if on("account") {
         for (i, w) in words.iter().enumerate() {
-            if hits.contains_key(&i) || i == 0 || words[i - 1].text.chars().all(is_currency) {
+            if hits.contains_key(&i) || w.text.is_empty() {
                 continue;
             }
-            let mut j = i - 1;
-            if cue_word(&words[j].text, ACCOUNT_FILLERS) && j > 0 {
-                j -= 1;
-            }
-            if !cue_word(&words[j].text, ACCOUNT_CUES) {
-                continue;
+            let glued = cue_word(label(i).trim_end_matches([':', '#']), ACCOUNT_CUES);
+            if !glued {
+                if i == 0 || raw[i - 1].text.chars().all(is_currency) {
+                    continue;
+                }
+                let mut j = i - 1;
+                if cue_word(&raw[j].text, ACCOUNT_FILLERS) && j > 0 {
+                    j -= 1;
+                }
+                if !cue_word(&raw[j].text, ACCOUNT_CUES) {
+                    continue;
+                }
             }
             if is_account_number(&w.text) && !is_ssn(&w.text) {
                 mark(i..i + 1, "account", &mut hits);
@@ -559,7 +660,7 @@ fn detect_all(
                 && end - i < 4
                 && group(&words[end].text)
                 && (end == i
-                    || (words[end].line == words[end - 1].line && !words[end - 1].text.ends_with([',', ';', ':'])))
+                    || (words[end].line == words[end - 1].line && !raw[end - 1].text.ends_with([',', ';', ':'])))
             {
                 joined.push(' ');
                 joined.push_str(trim_punct(&words[end].text));
@@ -567,6 +668,26 @@ fn detect_all(
             }
             if end > i + 1 && is_account_number(joined.trim()) {
                 mark(i..end, "account", &mut hits);
+            }
+        }
+    }
+    // Social security numbers without dashes: three words of 3, 2 and 4 digits anywhere
+    // ("123 45 6789"), or nine digits in one word after an SSN or taxpayer-id cue on the line.
+    if on("ssn") {
+        for i in 0..words.len() {
+            let len = |j: usize| {
+                let t = trim_punct(&words[j].text);
+                (t.chars().all(|c| c.is_ascii_digit())).then_some(t.len())
+            };
+            if i + 2 < words.len()
+                && len(i) == Some(3)
+                && len(i + 1) == Some(2)
+                && len(i + 2) == Some(4)
+                && (i + 1..=i + 2).all(|j| words[j].line == words[i].line && !raw[j - 1].text.ends_with([',', ';']))
+            {
+                mark(i..i + 3, "ssn", &mut hits);
+            } else if len(i) == Some(9) && !hits.contains_key(&i) && cued(i, 4, &ssn_cue) {
+                mark(i..i + 1, "ssn", &mut hits);
             }
         }
     }
@@ -588,7 +709,7 @@ fn detect_all(
     // words; IBANs printed in groups of four. A run never crosses a line, nor a word ending in
     // `,` `;` or `:` ("114, 116, 119" is a list, not a phone number).
     let numberish = |w: &PageWord| phoneish(trim_punct(&w.text)) || w.text.starts_with('(');
-    let continues = |j: usize| words[j].line == words[j - 1].line && !words[j - 1].text.ends_with([',', ';', ':']);
+    let continues = |j: usize| words[j].line == words[j - 1].line && !raw[j - 1].text.ends_with([',', ';', ':']);
     // Cards first, from every start word and every window length: a line number before the card or
     // its expiry date after it must not hide it inside a longer run.
     let mut carded = vec![false; words.len()];
@@ -616,28 +737,6 @@ fn detect_all(
     }
     // Phone numbers: up to four words in a phone shape (see [`is_phone`]); never an amount, so
     // table columns side by side ("2025 15,234", "1,234.56 789.00") are not read as one.
-    let mut i = 0;
-    while on("phone") && i < words.len() {
-        let mut joined = String::new();
-        let mut end = None;
-        for j in i..words.len().min(i + PHONE_WORDS) {
-            let Some(t) = phone_word(&words[j].text).filter(|_| !carded[j] && (j == i || continues(j))) else { break };
-            if j > i {
-                joined.push(' ');
-            }
-            joined.push_str(t);
-            if is_phone(&joined) {
-                end = Some(j + 1);
-            }
-        }
-        match end {
-            Some(end) => {
-                mark(i..end, "phone", &mut hits);
-                i = end;
-            }
-            None => i += 1,
-        }
-    }
     if on("iban") {
         for start in 0..words.len() {
             let mut joined = String::new();
@@ -650,6 +749,45 @@ fn detect_all(
                     mark(start..end + 1, "iban", &mut hits);
                 }
             }
+        }
+    }
+    let phone_cue = |w: &str| cue_word(w, PHONE_CUES) || cue_word(&w.to_lowercase().replace(':', ""), PHONE_CUES);
+    let mut i = 0;
+    while on("phone") && i < words.len() {
+        let mut joined = String::new();
+        let mut end = None;
+        let mut groups = 0;
+        let cue = phone_word(&words[i].text).is_some() && cued(i, 6, &|w: &str| phone_cue(w));
+        for j in i..words.len() {
+            // Never into a card, an IBAN or another value already found.
+            if j > i && !continues(j) || carded[j] || hits.contains_key(&j) {
+                break;
+            }
+            // A word that only separates groups ("415 - 555 - 2673") joins the run.
+            if j > i && separator_word(&words[j].text) {
+                joined.push_str(&words[j].text);
+                continue;
+            }
+            let Some(t) = phone_word(&words[j].text) else { break };
+            groups += 1;
+            if groups > PHONE_WORDS {
+                break;
+            }
+            if j > i && !joined.ends_with(['-', '/', '.']) {
+                joined.push(' ');
+            }
+            joined.push_str(t);
+            let d = digits(&joined);
+            if is_phone(&joined) || (cue && (7..=15).contains(&d) && digit_groups(&joined) <= 5) {
+                end = Some(j + 1);
+            }
+        }
+        match end {
+            Some(end) => {
+                mark(i..end, "phone", &mut hits);
+                i = end;
+            }
+            None => i += 1,
         }
     }
     (hits, runs.into_inner())
@@ -1723,6 +1861,66 @@ mod tests {
         for text in ["415 555 267", "+12 3456", "41 55 55 26 71", "555 2671", "4155-552-671"] {
             assert_eq!(phones(text), Vec::<String>::new(), "{text}");
         }
+    }
+
+    /// Numbers written without dashes, with other separators, without "+", or with a label glued
+    /// to them are found too; amounts side by side still are not.
+    #[test]
+    fn numbers_in_every_common_writing_are_found() {
+        let all = |text: &str| -> Vec<(String, String)> {
+            let words: Vec<PageWord> = text
+                .lines()
+                .enumerate()
+                .flat_map(|(l, t)| t.split_whitespace().map(move |x| PageWord { line: l, ..w(x) }))
+                .collect();
+            hit_texts(&words, ALL_KINDS, &[])
+        };
+        let kind_of = |text: &str, k: &str| -> Vec<String> {
+            all(text).into_iter().filter(|(_, kind)| kind == k).map(|(t, _)| t).collect()
+        };
+        for (text, k, want) in [
+            ("SSN 123 45 6789", "ssn", vec!["123", "45", "6789"]),
+            ("SSN 123456789", "ssn", vec!["123456789"]),
+            ("Taxpayer ID no. 123456789", "ssn", vec!["123456789"]),
+            ("SSN 123\u{2013}45\u{2013}6788", "ssn", vec!["123\u{2013}45\u{2013}6788"]),
+            ("SSN:123-45-6789 on file", "ssn", vec!["SSN:123-45-6789"]),
+            ("Tel 415\u{2013}555\u{2013}2671", "phone", vec!["415\u{2013}555\u{2013}2671"]),
+            ("Phone (415)\u{ad}555\u{ad}2672", "phone", vec!["(415)\u{ad}555\u{ad}2672"]),
+            ("Phone (415)-555-2672", "phone", vec!["(415)-555-2672"]),
+            ("Call 415 \u{ad} 555 \u{ad} 2673", "phone", vec!["415", "\u{ad}", "555", "\u{ad}", "2673"]),
+            ("Call 415 - 555 - 2673", "phone", vec!["415", "-", "555", "-", "2673"]),
+            ("Fax 415/555-2674", "phone", vec!["415/555-2674"]),
+            ("UK office 020 7946 0958", "phone", vec!["020", "7946", "0958"]),
+            ("Mobile 07700 900123", "phone", vec!["07700", "900123"]),
+            ("Paris 01 23 45 67 89", "phone", vec!["01", "23", "45", "67", "89"]),
+            ("Intl 0044 20 7946 0959", "phone", vec!["0044", "20", "7946", "0959"]),
+            ("India 98765 43210", "phone", vec!["98765", "43210"]),
+            ("Contact 5550 1234 99", "phone", vec!["5550", "1234", "99"]),
+            ("Tel:415-555-2671 office", "phone", vec!["Tel:415-555-2671"]),
+            ("Tel. (415)555 2676", "phone", vec!["(415)555", "2676"]),
+            ("Acct#88412093 checking", "account", vec!["Acct#88412093"]),
+            ("Card 4111\u{2013}1111\u{2013}1111\u{2013}1111", "card", vec!["4111\u{2013}1111\u{2013}1111\u{2013}1111"]),
+            ("Email:bob@corp.com", "email", vec!["Email:bob@corp.com"]),
+        ] {
+            assert_eq!(kind_of(text, k), want, "{text}: {:?}", all(text));
+        }
+        // Table cells and amounts are still not phone numbers or SSNs.
+        for text in [
+            "2025 15,234 1,234.56 789.00 12,345.67",
+            "Dividends 2025 15234 2026 1100 Fees 12.50 8.00",
+            "Totals 152,340 98,765 43,210 1,111 222.22",
+            "Lot ids 2201 3345 9987 1203 Settlement 20250115 20250220",
+            "Shares 123456789 held",
+            "Call premium 1,234.56 789.00",
+        ] {
+            let found: Vec<(String, String)> =
+                all(text).into_iter().filter(|(_, k)| k == "phone" || k == "ssn").collect();
+            assert!(found.is_empty(), "{text}: {found:?}");
+        }
+        assert_eq!(label_len("SSN:123"), 4);
+        assert_eq!(label_len("SS#:123"), 4);
+        assert_eq!(label_len("#88412093"), 1);
+        assert_eq!((label_len("10:30"), label_len("Tel:"), label_len("Doe")), (0, 0, 0));
     }
 
     /// Two dates or account numbers side by side are not a card number; an account number in

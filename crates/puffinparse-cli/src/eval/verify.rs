@@ -443,7 +443,12 @@ pub fn unreplaced(text: &str, kinds: &[String], fakes: &[String], kept: &[String
     let values: Vec<(String, String, String)> = anonymize::detect_runs(&words, kinds, &[])
         .into_iter()
         .map(|(run, kind)| {
-            let c: String = run.iter().map(|&i| compact(&words[i].text)).collect();
+            let c: String = run
+                .iter()
+                .map(|&i| {
+                    compact(&words[i].text.chars().skip(anonymize::label_len(&words[i].text)).collect::<String>())
+                })
+                .collect();
             let read: Vec<&str> = run.iter().map(|&i| words[i].text.as_str()).collect();
             (kind, c, read.join(" "))
         })

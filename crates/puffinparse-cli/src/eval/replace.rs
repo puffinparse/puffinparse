@@ -229,7 +229,11 @@ fn detected(words: &[PageWord], values: Vec<Value>) -> Vec<Found> {
             .iter()
             .enumerate()
             .map(|(k, &i)| {
-                let (s, e) = core_range(&words[i].text, k == 0, k + 1 == n);
+                let (mut s, e) = core_range(&words[i].text, k == 0, k + 1 == n);
+                // A label glued to a number stays ("SSN:" of "SSN:123-45-6789").
+                if k == 0 && !anonymize::TERM_KINDS.contains(&v.kind.as_str()) {
+                    s = s.max(anonymize::label_len(&words[i].text)).min(e);
+                }
                 (i, (s, e), words[i].text.chars().skip(s).take(e - s).collect())
             })
             .collect();
@@ -482,6 +486,8 @@ fn plan(found: Vec<Found>, faker: &Mutex<Faker>) -> Result<Vec<Planned>, String>
                 .map(|(k, (i, r, _))| (*i, *r, if k == 0 { fake.clone() } else { String::new() }))
                 .collect()
         };
+        // Drawn with a standard font: dash-like characters (a soft hyphen, an en dash) as "-".
+        let parts = parts.into_iter().map(|(i, r, t)| (i, r, anonymize::ascii_dashes(&t))).collect();
         out.push(Planned { kind: f.kind, real: f.real, fake, parts });
     }
     Ok(out)
@@ -1450,7 +1456,7 @@ mod tests {
         assert_eq!(from_layer, [("phone".to_string(), "4155552671".to_string())]);
         let known = known_values(&from_layer, &terms);
         // What MuPDF or OCR reads: the number in two words, the name in one, "Doe" alone.
-        let page = words("Reference phone 41555 52671\nHolder JaneDoe and Mr. Doe,\nthe doe-eyed deer");
+        let page = words("Reference no. 41555 52671\nHolder JaneDoe and Mr. Doe,\nthe doe-eyed deer");
         let found = find_page(&page, &job, &known, &[]);
         let got: Vec<(&str, &str, Vec<usize>)> =
             found.iter().map(|f| (f.kind.as_str(), f.real.as_str(), f.spans.iter().map(|s| s.0).collect())).collect();
