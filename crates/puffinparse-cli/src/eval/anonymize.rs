@@ -744,7 +744,11 @@ fn detect_all(
         let from = (i.saturating_sub(back)..i).rev().take_while(|&j| raw[j].line == raw[i].line).last().unwrap_or(i);
         raw[from..i].iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ")
     };
-    let cued = |i: usize, back: usize, cue: &dyn Fn(&str) -> bool| cue(&label(i)) || cue(&before(i, back));
+    // A cue in the label, in the words before, or split between them ("Group #G1234567").
+    let cued = |i: usize, back: usize, cue: &dyn Fn(&str) -> bool| {
+        let (l, b) = (label(i), before(i, back));
+        cue(&l) || cue(&b) || (!l.is_empty() && cue(&format!("{b} {l}")))
+    };
     // Account numbers: a number shaped like one, right after a cue word ("Account", "Acct",
     // "A/C"), with at most a "No." / "#" / "Number" between them, or glued to one ("Acct#123..");
     // one word, or up to four groups of digits ("Account 1234 5678").
@@ -2151,6 +2155,7 @@ pub(crate) mod tests {
             ("Member ID: XJH123456789", "account", vec!["XJH123456789"]),
             ("Claim number 2024-CL-00917", "account", vec!["2024-CL-00917"]),
             ("Participant ID 77A1234", "account", vec!["77A1234"]),
+            ("Group #G1234567", "account", vec!["#G1234567"]),
         ] {
             assert_eq!(kind_of(text, k), want, "{text}: {:?}", all(text));
         }

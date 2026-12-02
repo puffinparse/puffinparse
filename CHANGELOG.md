@@ -51,6 +51,13 @@ Python package `puffinparse` share a single version. Entries before the rename s
   "Acct.No.12345678" and "Tel.4155552673" are read; ids after "Policy No.", "Member ID", "Claim
   number" and similar cues are replaced under the `account` kind. A value OCR split where the page
   has no space keeps its grouping in a scan copy.
+- The text route rebuilds page and image dictionaries from the keys a viewer needs (a private key
+  holding a name goes), cuts image data after the last pixel row, and rewrites a JPEG's JFIF and
+  Adobe headers to their standard form. The check reads every name object with its `#xx` escapes
+  decoded, and OCRs every embedded image at its own resolution ("embedded image"), so text drawn
+  too small for the page render sends the copy through OCR. "Group #G1234567" is read.
+- Docs: the formats pattern detection does not find (MBIs, licence and passport numbers, VINs,
+  student ids, medical record numbers, account numbers with letters, ids split by a space).
 - The text route removes a JPEG's EXIF, XMP, IPTC / Photoshop and comment segments (the image data
   stays as it is), sends PDFs with JPEG 2000 images through OCR, and the check reads image
   metadata, so a copy still carrying it fails.

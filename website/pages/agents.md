@@ -261,7 +261,12 @@ consistent fake of the same shape:
 **Pattern detection covers common formats only:** emails, phone numbers, card numbers, IBANs, SSNs
 and EINs, and account numbers or ids after their cue words ("Account", "Policy No.", "Member ID",
 ...). Any other identifier (a policy, member or account id in an unusual format) must be listed
-as a term, or it stays in the copy.
+as a term, or it stays in the copy. Not found by pattern, for example: Medicare beneficiary ids
+(MBIs), driver's licence and passport numbers, VINs, student ids, medical record numbers, account
+numbers containing letters, and ids split by a space ("EIN 12 3456789"). Give them as terms, or
+turn on the `id` kind, which replaces every code of eight or more letters, digits and dashes that
+mixes letters with at least four digits (an MBI, a licence number like "D1234567", a VIN), whatever
+the words around it; all-digit numbers it does not catch.
 
 Names are only found if you list them: pass `terms`, or a terms file with one list for every
 document and one per document (`{"terms": [...], "documents": {"<file>": [...]}}`, each term a
