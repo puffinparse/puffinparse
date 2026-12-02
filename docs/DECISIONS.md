@@ -681,7 +681,8 @@ no place to go.
   to it and never another value's fake, instead of failing the document (this replaces the
   corresponding point of ADR-30).
 
-**Consequences.** A phone number written in another shape ("415 5552671", a seven-digit local
-number) is no longer found by pattern: it must be listed, or it stays. Fewer copies fail and more
+**Consequences.** Every common North American grouping (3-3-4 with any mix of `-`, `.`, space or
+none, brackets, a leading `1`) and seven-digit local numbers written with `-` or `.` are phones;
+other national formats must be written with `+` or listed as terms. Fewer copies fail and more
 keep their text layer. A roster name OCR misreads ("lvan" for "Ivan") is not found in a scan, as with
 any term. Changing the roster redoes every document on `--update`.

@@ -13,8 +13,10 @@ Python package `puffinparse` share a single version. Entries before the rename s
 
 - `eval anonymize --mode replace`: a statement's amount columns side by side ("2025 15,234",
   "1,234.56 789.00") are no longer read as phone numbers. A phone number is now a North American
-  number in a phone shape or an international one written with `+`, never a word with a thousands
-  comma or cents, at most four words; cards need a card grouping (two dates side by side are not a
+  number in any common grouping (`(415) 555-2671`, `415 555-2671`, `415 5552671`, `4155552671`,
+  with or without a leading `1`), a seven-digit local number written with `-` or `.`, or an
+  international one written with `+`; never a word with a thousands comma or cents, at most four
+  words; cards need a card grouping (two dates side by side are not a
   card), and an account number may be printed in groups after its cue word ("Account 1234 5678").
 - The text-layer edit now finds values in the same texts the final check reads (poppler's text
   layer, MuPDF's text and their different word splits) and replaces a known value wherever the
