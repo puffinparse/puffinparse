@@ -237,8 +237,9 @@ consistent fake of the same shape:
   was readable (`text layer: phone, 10 digits, 3 words`), never the value. `verified` means none
   of the values and terms the copy was given and none of the values pattern detection finds is
   readable in it, not that it is anonymous: what nobody listed and no pattern finds is not looked
-  for. Every stream of the file (fonts, colour profiles, image data included) is searched for the
-  known values. OCR can misread, so the agent still reads
+  for. Every stream of the file (fonts, colour profiles, image data included) is also searched,
+  but there only for the given values and terms of at least five letters or digits (patterns
+  are not run on binary data). OCR can misread, so the agent still reads
   a few copies. With `debug`, a failed copy and what failed in it are kept in the private folder
   below for you to look at.
 - Phone numbers are found in the shapes they are written in (`(415) 555-0134`, `415/555-0134`,

@@ -993,7 +993,7 @@ pub(crate) fn definitions(features: Features) -> Vec<Value> {
                 "roster": { "type": "string", "description": "Local JSON file of many names, in the terms_file format: each document gets the entries that occur in it as terms, and the final check looks for every entry of two or more words in every copy." },
                 "update": { "type": "boolean", "description": "Redo an earlier replace run into the same out folder with the same fakes (after adding terms you found). Documents whose source, terms and settings are unchanged keep their verified copy." },
                 "kinds": { "type": "array", "items": { "type": "string", "enum": anonymize::ALL_KINDS },
-                    "description": "Patterns to detect (default email, phone, card, iban, ssn, account)." },
+                    "description": "Patterns to detect, replacing the default list (email, phone, card, iban, ssn, account); to add date or id, include the defaults too." },
                 "dpi": { "type": "integer", "minimum": 72, "maximum": 400, "description": "Rendering resolution for scans (default 150)." },
                 "debug": { "type": "boolean", "description": "Keep each copy that fails the final check, with what failed in it, in the output's private .puffinparse-anonymize/debug/ folder for the user to inspect (never share that folder, never send it to a provider)." },
                 "concurrency": { "type": "integer", "minimum": 1, "description": "Documents to work on at once (default: half the CPU cores, at most the number of cores)." }
