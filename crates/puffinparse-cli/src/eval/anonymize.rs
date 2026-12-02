@@ -269,10 +269,13 @@ fn ssn_cue(text: &str) -> bool {
     let t: String =
         text.to_lowercase().chars().map(|c| if c.is_alphanumeric() || c == '#' { c } else { ' ' }).collect();
     let w: Vec<&str> = t.split_whitespace().collect();
-    w.iter().any(|x| matches!(*x, "ssn" | "ssn#" | "ss#" | "ss" | "tin" | "itin" | "ssns"))
+    w.iter().any(|x| matches!(*x, "ssn" | "ssn#" | "ss#" | "ss" | "tin" | "itin" | "ssns" | "ein" | "fein" | "tin#"))
         || t.contains("social security")
         || t.contains("soc sec")
         || t.contains("taxpayer")
+        || t.contains("employer id")
+        || t.contains("identification number")
+        || t.contains("federal id")
 }
 
 /// Dash-like characters (en and em dash, hyphens, minus, soft hyphen) as the ASCII hyphen.
@@ -294,7 +297,7 @@ pub fn ascii_dashes(s: &str) -> String {
 pub fn label_len(w: &str) -> usize {
     let chars: Vec<char> = w.chars().collect();
     let mut k = 0;
-    while k < chars.len() && (chars[k].is_alphabetic() || chars[k] == '.') {
+    while k < chars.len() && (chars[k].is_alphabetic() || matches!(chars[k], '.' | '/')) {
         k += 1;
     }
     let letters = chars[..k].iter().any(|c| c.is_alphabetic());
@@ -302,8 +305,12 @@ pub fn label_len(w: &str) -> usize {
     while e < chars.len() && matches!(chars[e], ':' | '#') {
         e += 1;
     }
+    let digit_next = chars.get(e).is_some_and(|c| c.is_ascii_digit());
     if (letters && e > k && e < chars.len()) || (k == 0 && e > 0 && e < chars.len()) {
         e
+    } else if letters && e == k && k > 1 && chars[k - 1] == '.' && digit_next {
+        // Glued with a dot: "Tel.4155552673", "Acct.No.12345678".
+        k
     } else {
         0
     }
@@ -370,11 +377,68 @@ fn is_email(w: &str) -> bool {
     }
 }
 
+/// An SSN (`ddd-dd-dddd`), or an employer identification number (`dd-ddddddd`), the other US
+/// taxpayer number: both are found under the `ssn` kind.
 fn is_ssn(w: &str) -> bool {
     let w = trim_punct(w);
     let parts: Vec<&str> = w.split('-').collect();
-    parts.len() == 3
-        && [3, 2, 4].iter().zip(&parts).all(|(n, p)| p.len() == *n && p.chars().all(|c| c.is_ascii_digit()))
+    let shaped = |lens: &[usize]| {
+        parts.len() == lens.len()
+            && lens.iter().zip(&parts).all(|(n, p)| p.len() == *n && p.chars().all(|c| c.is_ascii_digit()))
+    };
+    shaped(&[3, 2, 4]) || shaped(&[2, 7])
+}
+
+/// Phrases that introduce a policy, member, customer, claim or other id; the token after one (6
+/// to 20 letters, digits and dashes, at least 3 digits) is replaced under the `account` kind.
+const ID_CUES: &[&str] = &[
+    "policy",
+    "policy no",
+    "policy number",
+    "policy #",
+    "policy id",
+    "member id",
+    "member no",
+    "member number",
+    "customer id",
+    "customer no",
+    "customer number",
+    "contract no",
+    "contract number",
+    "contract #",
+    "certificate no",
+    "certificate number",
+    "certificate #",
+    "claim no",
+    "claim number",
+    "claim #",
+    "group no",
+    "group number",
+    "group #",
+    "plan id",
+    "plan no",
+    "account id",
+    "client id",
+    "client no",
+    "client number",
+    "participant id",
+    "participant no",
+    "subscriber id",
+    "loan no",
+    "loan number",
+    "loan #",
+    "reference no",
+    "id no",
+];
+
+/// Whether `text` (the words before a value on its line, or its glued label) ends with one of
+/// the [`ID_CUES`].
+fn id_cue(text: &str) -> bool {
+    let t: String =
+        text.to_lowercase().chars().map(|c| if matches!(c, ':' | '.' | ',' | ';') { ' ' } else { c }).collect();
+    let t = t.split_whitespace().collect::<Vec<_>>().join(" ").replace(" #", "#").replace('#', " #");
+    let t = t.trim();
+    ID_CUES.iter().any(|c| t == *c || t.ends_with(&format!(" {c}")))
 }
 
 fn is_iban(s: &str) -> bool {
@@ -464,7 +528,12 @@ const ACCOUNT_FILLERS: &[&str] = &["no", "no.", "#", "number", "nr", "nr."];
 /// A cue word, compared without the punctuation around it ("Account:" is a cue).
 fn cue_word(w: &str, list: &[&str]) -> bool {
     let t = w.trim_matches(|c: char| matches!(c, ':' | ',' | ';' | '(' | ')')).to_lowercase();
-    list.contains(&t.as_str()) || list.contains(&t.trim_end_matches('.'))
+    let bare = t.trim_end_matches('#');
+    list.contains(&t.as_str())
+        || (!bare.is_empty() && list.contains(&bare))
+        || list.contains(&t.trim_end_matches('.'))
+        // A label of several words glued with dots: "Acct.No." holds the cue "acct".
+        || (t.contains('.') && t.split('.').any(|p| !p.is_empty() && list.contains(&p)))
 }
 
 fn is_currency(c: char) -> bool {
@@ -670,10 +739,12 @@ fn detect_all(
     let views: Vec<PageWord> = raw.iter().map(|w| PageWord { text: numeric_view(&w.text), ..w.clone() }).collect();
     let words = &views[..];
     // Cue words before word `i` on its line (at most `back` of them), or its own label.
-    let cued = |i: usize, back: usize, cue: &dyn Fn(&str) -> bool| {
-        cue(&label(i))
-            || (i.saturating_sub(back)..i).rev().take_while(|&j| raw[j].line == raw[i].line).any(|j| cue(&raw[j].text))
+    // The words before word `i` on its line (at most `back`), as one text.
+    let before = |i: usize, back: usize| -> String {
+        let from = (i.saturating_sub(back)..i).rev().take_while(|&j| raw[j].line == raw[i].line).last().unwrap_or(i);
+        raw[from..i].iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ")
     };
+    let cued = |i: usize, back: usize, cue: &dyn Fn(&str) -> bool| cue(&label(i)) || cue(&before(i, back));
     // Account numbers: a number shaped like one, right after a cue word ("Account", "Acct",
     // "A/C"), with at most a "No." / "#" / "Number" between them, or glued to one ("Acct#123..");
     // one word, or up to four groups of digits ("Account 1234 5678").
@@ -687,11 +758,14 @@ fn detect_all(
                 if i == 0 || raw[i - 1].text.chars().all(is_currency) {
                     continue;
                 }
-                let mut j = i - 1;
-                if cue_word(&raw[j].text, ACCOUNT_FILLERS) && j > 0 {
-                    j -= 1;
-                }
-                if !cue_word(&raw[j].text, ACCOUNT_CUES) {
+                // The cue right before ("Acct.No."), or before a filler on the same line ("Acct #").
+                let j = i - 1;
+                let cue = cue_word(&raw[j].text, ACCOUNT_CUES)
+                    || (j > 0
+                        && raw[j - 1].line == raw[j].line
+                        && cue_word(&raw[j].text, ACCOUNT_FILLERS)
+                        && cue_word(&raw[j - 1].text, ACCOUNT_CUES));
+                if !cue {
                     continue;
                 }
             }
@@ -738,6 +812,24 @@ fn detect_all(
                 mark(i..i + 3, "ssn", &mut hits);
             } else if len(i) == Some(9) && !hits.contains_key(&i) && cued(i, 4, &ssn_cue) {
                 mark(i..i + 1, "ssn", &mut hits);
+            }
+        }
+    }
+    // Policy, member, customer, claim and other ids after their cue ("Policy No. ABC1234567",
+    // "Member ID: XJH123456789").
+    if on("account") {
+        for (i, w) in words.iter().enumerate() {
+            let t = trim_punct(&w.text);
+            let n = t.chars().count();
+            if hits.contains_key(&i)
+                || !(6..=20).contains(&n)
+                || digits(t) < 3
+                || !t.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+            {
+                continue;
+            }
+            if cued(i, 3, &id_cue) {
+                mark(i..i + 1, "account", &mut hits);
             }
         }
     }
@@ -807,7 +899,7 @@ fn detect_all(
         let mut joined = String::new();
         let mut end = None;
         let mut groups = 0;
-        let cue = phone_word(&words[i].text).is_some() && cued(i, 6, &|w: &str| phone_cue(w));
+        let cue = phone_word(&words[i].text).is_some() && cued(i, 6, &|t: &str| t.split_whitespace().any(phone_cue));
         for j in i..words.len() {
             // Never into a card, an IBAN or another value already found.
             if j > i && !continues(j) || carded[j] || hits.contains_key(&j) {
@@ -2041,6 +2133,21 @@ pub(crate) mod tests {
             ("Acct#88412093 checking", "account", vec!["Acct#88412093"]),
             ("Card 4111\u{2013}1111\u{2013}1111\u{2013}1111", "card", vec!["4111\u{2013}1111\u{2013}1111\u{2013}1111"]),
             ("Email:bob@corp.com", "email", vec!["Email:bob@corp.com"]),
+            ("EIN 12-3456789", "ssn", vec!["12-3456789"]),
+            ("Employer ID: 98-7654321", "ssn", vec!["98-7654321"]),
+            ("Social Security Number 223456789", "ssn", vec!["223456789"]),
+            ("Payer's federal identification number 456789012", "ssn", vec!["456789012"]),
+            ("Recipient's TIN 423456789", "ssn", vec!["423456789"]),
+            ("A/C# 23456789", "account", vec!["23456789"]),
+            ("Acct.No.12345678", "account", vec!["Acct.No.12345678"]),
+            ("Email:bob@corp.com\nAcct.No. 12345678", "account", vec!["12345678"]),
+            ("Acct.12345678", "account", vec!["Acct.12345678"]),
+            ("Tel.4155552673", "phone", vec!["Tel.4155552673"]),
+            ("Policy No. ABC1234567", "account", vec!["ABC1234567"]),
+            ("Policy #XJ-123-456", "account", vec!["#XJ-123-456"]),
+            ("Member ID: XJH123456789", "account", vec!["XJH123456789"]),
+            ("Claim number 2024-CL-00917", "account", vec!["2024-CL-00917"]),
+            ("Participant ID 77A1234", "account", vec!["77A1234"]),
         ] {
             assert_eq!(kind_of(text, k), want, "{text}: {:?}", all(text));
         }
@@ -2051,6 +2158,7 @@ pub(crate) mod tests {
             "Totals 152,340 98,765 43,210 1,111 222.22",
             "Lot ids 2201 3345 9987 1203 Settlement 20250115 20250220",
             "Shares 123456789 held",
+            "Policy year 2025 premium 1,234.56",
             "Call premium 1,234.56 789.00",
         ] {
             let found: Vec<(String, String)> =

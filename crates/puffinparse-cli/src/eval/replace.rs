@@ -447,6 +447,9 @@ fn spread(fake: &str, spans: &[(usize, (usize, usize), String)]) -> Vec<(usize, 
         .collect()
 }
 
+/// One word's share of a replaced value: (word index, char range replaced, replacement text).
+type Part = (usize, (usize, usize), String);
+
 /// The real value's text, the fake for it, and each word's slice of the fake.
 #[derive(Clone)]
 struct Planned {
@@ -902,17 +905,28 @@ async fn scanned(
             // One size for the whole value, from the shapes of its original letters.
             let ems: Vec<f64> = p.parts.iter().map(|(wi, _, _)| em_of(&words[*wi])).collect();
             let em = median(&ems);
-            for (wi, (s, e), text) in &p.parts {
-                let w = &words[*wi];
+            // Words OCR split where the page shows no space ("88412093" read as "884 12093") are
+            // redrawn as one, so the fake keeps the original's grouping.
+            for run in unspaced_runs(&p.parts, &words, em, img.size()) {
+                let (first, last) = (run[0], run[run.len() - 1]);
                 // The whole OCR word box is repainted: put back the punctuation around the value
                 // ("Doe," and "Doe's" keep their comma and 's).
-                let chars: Vec<char> = w.text.chars().collect();
-                let before: String = chars[..*s].iter().collect();
-                let after: String = chars[*e..].iter().collect();
-                let descends = w.text.chars().any(|c| "gjpqy,;".contains(c));
-                let baseline = w.bbox.y1 - if descends { 0.21 * em } else { 0.0 };
+                let fw: Vec<char> = words[first.0].text.chars().collect();
+                let lw: Vec<char> = words[last.0].text.chars().collect();
+                let before: String = fw[..first.1 .0].iter().collect();
+                let after: String = lw[last.1 .1..].iter().collect();
+                let text: String = run.iter().map(|p| p.2.as_str()).collect();
+                let boxes: Vec<&core::BBox> = run.iter().map(|p| &words[p.0].bbox).collect();
+                let bbox = core::BBox {
+                    x0: boxes.iter().map(|b| b.x0).fold(f64::INFINITY, f64::min),
+                    y0: boxes.iter().map(|b| b.y0).fold(f64::INFINITY, f64::min),
+                    x1: boxes.iter().map(|b| b.x1).fold(f64::NEG_INFINITY, f64::max),
+                    y1: boxes.iter().map(|b| b.y1).fold(f64::NEG_INFINITY, f64::max),
+                };
+                let descends = run.iter().any(|p| words[p.0].text.chars().any(|c| "gjpqy,;".contains(c)));
+                let baseline = bbox.y1 - if descends { 0.21 * em } else { 0.0 };
                 marks.push(Mark {
-                    bbox: w.bbox,
+                    bbox,
                     text: Some(format!("{before}{text}{after}")),
                     em: Some(em),
                     baseline: Some(baseline),
@@ -958,6 +972,25 @@ async fn scanned(
     }
     anonymize::flatten(&pages, page_dpi, dest, scratch).await?;
     Ok(Edited { pages: pages.len(), route: "scan", planned: all, remaining: rest.join("\n"), turned, extra_terms })
+}
+
+/// A value's parts grouped into runs of words that stand on one line with no space between them
+/// on the page (less than a third of an em, `em` a share of the page height, the page `size` in
+/// pixels): OCR split them ("884" "12093"), so they are redrawn as one word.
+fn unspaced_runs<'a>(parts: &'a [Part], words: &[PageWord], em: f64, size: (u32, u32)) -> Vec<Vec<&'a Part>> {
+    let mut runs: Vec<Vec<&Part>> = Vec::new();
+    for part in parts {
+        let joins = runs.last().and_then(|r| r.last()).is_some_and(|last| {
+            let (a, b) = (&words[last.0], &words[part.0]);
+            let gap = (b.bbox.x0 - a.bbox.x1) * size.0 as f64;
+            part.0 == last.0 + 1 && a.line == b.line && gap < 0.3 * em * size.1 as f64
+        });
+        match runs.last_mut() {
+            Some(r) if joins => r.push(part),
+            _ => runs.push(vec![part]),
+        }
+    }
+    runs
 }
 
 /// The share of `a`'s area that lies inside `b`.
@@ -1519,6 +1552,22 @@ mod tests {
             assert_eq!(mode(&dir.join("doc-0007.pdf")), 0o600);
             assert_eq!(mode(&dir.join("doc-0007.pdf.failure.json")), 0o600);
         }
+    }
+
+    /// Words OCR split where the page has no space are redrawn as one; a real space stays.
+    #[test]
+    fn a_value_split_by_ocr_is_redrawn_in_one_piece() {
+        let at = |text: &str, x0: f64, x1: f64| PageWord {
+            text: text.into(),
+            bbox: core::BBox { x0, y0: 0.1, x1, y1: 0.12 },
+            line: 0,
+        };
+        // A page of 1000 x 1000 pixels, an em of 20 pixels.
+        let words = [at("Acct#884", 0.1, 0.18), at("12093", 0.181, 0.23), at("5678", 0.26, 0.3)];
+        let parts: Vec<Part> = vec![(0, (5, 8), "913".into()), (1, (0, 5), "72030".into()), (2, (0, 4), "1111".into())];
+        let runs = unspaced_runs(&parts, &words, 0.02, (1000, 1000));
+        let shape: Vec<usize> = runs.iter().map(Vec::len).collect();
+        assert_eq!(shape, [2, 1], "joined where there is no space, apart where there is one");
     }
 
     #[test]
