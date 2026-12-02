@@ -581,13 +581,23 @@ pub fn text_words(text: &str) -> Vec<anonymize::PageWord> {
         .collect()
 }
 
-/// A text layer as the check reads it from MuPDF: one line of words per page.
+/// A text layer as the check reads it from MuPDF: one line of text per line MuPDF finds. (Read
+/// as one line per page, the fakes the edit draws, which MuPDF lists together at the end, would
+/// run into each other and into cue words from elsewhere on the page.)
 pub fn stext_text(pages: &[stext::Page]) -> String {
-    pages
-        .iter()
-        .map(|p| p.words.iter().map(stext::Word::text).collect::<Vec<_>>().join(" "))
-        .collect::<Vec<_>>()
-        .join("\n")
+    let mut out = String::new();
+    for p in pages {
+        for (k, w) in p.words.iter().enumerate() {
+            if k > 0 && w.line != p.words[k - 1].line {
+                out.push('\n');
+            } else if k > 0 {
+                out.push(' ');
+            }
+            out.push_str(&w.text());
+        }
+        out.push('\n');
+    }
+    out
 }
 
 /// Whether a compact value is part of one of the (compact) `fakes`, or a fake as OCR misread it:
@@ -704,6 +714,41 @@ mod tests {
         let mut out = String::new();
         jpx_text(&jp2, &mut out);
         assert!(out.contains("Jane Doe"), "{out}");
+    }
+
+    /// MuPDF's text is read line by line: two fakes drawn on separate lines, listed one after the
+    /// other, are not one number, nor cued by a "Phone" elsewhere on the page.
+    #[test]
+    fn mupdfs_text_is_read_line_by_line() {
+        let line = |y: u32, t: &str| {
+            let chars: String = t
+                .chars()
+                .enumerate()
+                .map(|(i, c)| {
+                    let x = 10 + 6 * i as u32;
+                    format!(
+                        r##"<char c="{c}" quad="{x} {y} {} {y} {x} {} {} {}" x="{x}" y="{y}" color="#000000"/>"##,
+                        x + 6,
+                        y + 10,
+                        x + 6,
+                        y + 10
+                    )
+                })
+                .collect();
+            format!(r#"<line dir="1 0"><font name="Helvetica" size="10">{chars}</font></line>"#)
+        };
+        let xml = format!(
+            r#"<page width="612" height="792"><block>{}{}{}</block></page>"#,
+            line(10, "Phone ext. and Tel."),
+            line(30, "(415)-555-0192"),
+            line(50, "0146")
+        );
+        let text = stext_text(&stext::parse(&xml));
+        assert_eq!(text, "Phone ext. and Tel.\n(415)-555-0192\n0146\n");
+        let kinds = vec!["phone".to_string()];
+        let fakes = ["(415)-555-0192".to_string(), "(415)555 0146".to_string()];
+        assert!(!unreplaced_(&text, &kinds, &fakes, &[]));
+        assert!(unreplaced_(&text.replace('\n', " "), &kinds, &fakes, &[]), "joined, they would fail the copy");
     }
 
     #[test]
