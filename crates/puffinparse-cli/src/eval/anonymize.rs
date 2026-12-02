@@ -2876,6 +2876,114 @@ doc.save({}, "");
         assert!(!copy.windows(11).any(|w| w == b"523-45-6789"));
     }
 
+    /// Three places a term hid in a text-route copy: a private key of the page or of an image
+    /// (a name, `/Jane#20Q#20Doe`), bytes inside a JPEG's JFIF and Adobe headers, and an image
+    /// whose text is only readable at its own resolution, drawn tiny on the page.
+    #[tokio::test]
+    async fn names_jpeg_headers_and_tiny_images_hold_no_term() {
+        if !have_engines() {
+            return;
+        }
+        let dir = crate::eval::dataset::tempdir("hidden");
+        let path = |p: &Path| serde_json::to_string(&p.to_string_lossy()).unwrap();
+        let mutool = |script: String| {
+            let js = dir.with_extension("hidden.js");
+            std::fs::write(&js, script).unwrap();
+            let r = std::process::Command::new(crate::eval::stext::mutool_cmd()).arg("run").arg(&js).output().unwrap();
+            assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+        };
+        // A plain JPEG, then one with text appended inside its JFIF and Adobe segments.
+        let src = dir.with_extension("src.pdf");
+        make_pdf(&src, &[("[0, 0, 60, 30]", 0, "0.8 g 0 0 60 30 re f\n")], None);
+        let photo = dir.with_extension("photo.jpg");
+        mutool(format!(
+            "Document.openDocument({}).loadPage(0).toPixmap(Matrix.identity, ColorSpace.DeviceRGB, false).saveAsJPEG({}, 80);",
+            path(&src),
+            path(&photo)
+        ));
+        let plain = std::fs::read(&photo).unwrap();
+        let seg = |marker: u8, body: &[u8]| {
+            let mut v = vec![0xff, marker];
+            v.extend_from_slice(&((body.len() + 2) as u16).to_be_bytes());
+            v.extend_from_slice(body);
+            v
+        };
+        let mut jpeg = plain[..2].to_vec();
+        jpeg.extend(seg(0xe0, b"JFIF\0\x01\x01\0\0\x01\0\x01\0\0 Jane Q Doe"));
+        jpeg.extend(seg(0xee, b"Adobe\0d\0\0\0\0\x01 Doe Jane"));
+        jpeg.extend_from_slice(&plain[2..]);
+        let tagged = dir.with_extension("tagged.jpg");
+        std::fs::write(&tagged, &jpeg).unwrap();
+        // The term written in a wide, low image (600 x 60 pixels) drawn 40 x 4 points.
+        let banner = dir.with_extension("banner.pdf");
+        make_pdf(&banner, &[("[0, 0, 600, 60]", 0, "BT /F1 40 Tf 10 15 Td (Jane Q Doe) Tj ET\n")], None);
+        let banner_png = dir.with_extension("banner");
+        let r = std::process::Command::new("pdftoppm")
+            .args(["-r", "72", "-png", "-singlefile"])
+            .arg(&banner)
+            .arg(&banner_png)
+            .output()
+            .unwrap();
+        assert!(r.status.success());
+        let body = "BT /F1 12 Tf 72 700 Td (Monthly statement of activity for the period shown below.) Tj ET\n";
+        mutool(format!(
+            r#"var doc = new PDFDocument();
+var font = doc.addSimpleFont(new Font("Helvetica"), "Latin");
+var image = doc.addImage(new Image({}));
+image.put("Owner", doc.newName("Jane Q Doe"));
+var res = doc.addObject({{ Font: {{ F1: font }}, XObject: {{ Im0: image }} }});
+var page = doc.addPage([0, 0, 612, 792], 0, res, {} + "q 60 0 0 30 72 400 cm /Im0 Do Q\n");
+page.put("XOwner", doc.newName("Jane Q Doe SSN 123-45-6789"));
+doc.insertPage(-1, page);
+doc.save({}, "");
+var doc2 = new PDFDocument();
+var font2 = doc2.addSimpleFont(new Font("Helvetica"), "Latin");
+var tiny = doc2.addImage(new Image({}));
+var res2 = doc2.addObject({{ Font: {{ F1: font2 }}, XObject: {{ Im0: tiny }} }});
+doc2.insertPage(-1, doc2.addPage([0, 0, 612, 792], 0, res2, {} + "q 40 0 0 4 72 488 cm /Im0 Do Q\n"));
+doc2.save({}, "");
+"#,
+            path(&tagged),
+            serde_json::to_string(body).unwrap(),
+            path(&dir.join("a.pdf")),
+            path(&PathBuf::from(format!("{}.png", banner_png.display()))),
+            serde_json::to_string(body).unwrap(),
+            path(&dir.join("b.pdf")),
+        ));
+        for name in ["a.pdf", "b.pdf"] {
+            let raw = std::fs::read(dir.join(name)).unwrap();
+            assert!(!String::from_utf8_lossy(&raw).contains("Statement"), "fixture sanity");
+        }
+        let out = dir.with_extension("out");
+        let opts = Options { dpi: 150, terms: vec!["Jane Q Doe".into()], ..Options::default() };
+        let report = anonymize(&dir, &out, &opts).await.unwrap();
+        let routes: Vec<_> = report.docs.iter().map(|d| (d.route.as_deref(), d.verified)).collect();
+        assert_eq!(routes, [(Some("text"), Some(true)), (Some("scan"), Some(true))], "{report:?}");
+        let a = std::fs::read(out.join("doc-0001.pdf")).unwrap();
+        for gone in [&b"Jane#20Q"[..], b"Owner", b" Doe Jane", b"Jane Q Doe", b"123-45-6789"] {
+            assert!(!a.windows(gone.len()).any(|w| w == gone), "{} in the copy", String::from_utf8_lossy(gone));
+        }
+        // The scan copy's own images hold no readable term either.
+        let imgs = dir.with_extension("imgs");
+        std::fs::create_dir_all(&imgs).unwrap();
+        let r = std::process::Command::new("pdfimages")
+            .args(["-png"])
+            .arg(out.join("doc-0002.pdf"))
+            .arg(imgs.join("i"))
+            .output()
+            .unwrap();
+        assert!(r.status.success());
+        for e in std::fs::read_dir(&imgs).unwrap().flatten() {
+            let words = page_words(&e.path()).await.unwrap();
+            assert!(
+                !words.iter().any(|w| w.text.contains("Doe")),
+                "{:?}",
+                words.iter().map(|w| &w.text).collect::<Vec<_>>()
+            );
+        }
+        assert_no_leak(&report, &out, &["Jane", "Doe", "123-45-6789"]).await;
+    }
+
     #[test]
     fn works_on_half_the_cores_by_default() {
         let cores = std::thread::available_parallelism().map_or(1, |n| n.get());

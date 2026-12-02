@@ -1238,7 +1238,9 @@ async fn check(
     probes.extend(verify::whole_probes(job.roster));
     let fakes: Vec<String> = edited.planned.iter().map(|p| p.fake.clone()).collect();
     let kept: Vec<String> = edited.remaining.split_whitespace().map(str::to_string).collect();
-    verify::check(copy, &probes, job.kinds, &fakes, &kept, job.dpi, &edited.turned, job.roster, scratch).await
+    // Images keep their own resolution only in a text-route copy (a scan copy is its page renders).
+    let images = edited.route == "text";
+    verify::check(copy, &probes, job.kinds, &fakes, &kept, job.dpi, &edited.turned, job.roster, images, scratch).await
 }
 
 // ---- the key and the mapping ---------------------------------------------------------------------

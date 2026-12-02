@@ -128,7 +128,7 @@ for (var p = 0; p < doc.countPages(); p++) {
 // nothing after EOI. (JPEG 2000 images and JPEGs behind another filter, and inline JPEGs with
 // metadata, go through the scan route instead.)
 function isKept(m) {
-  return m == 0xe0 || m == 0xee || m == 0xdb || m == 0xc4 || m == 0xcc || m == 0xdd || m == 0xdc || m == 0xda ||
+  return m == 0xdb || m == 0xc4 || m == 0xcc || m == 0xdd || m == 0xdc || m == 0xda ||
     (m >= 0xc0 && m <= 0xcf && m != 0xc4 && m != 0xc8 && m != 0xcc);
 }
 function stripJpeg(b) {
@@ -161,18 +161,29 @@ function stripJpeg(b) {
     if (i + 4 > n) break;
     var len = (b.readByte(i + 2) << 8) | b.readByte(i + 3);
     var end = Math.min(n, i + 2 + len);
-    if (m == 0xe0 && len > 16) {
-      // JFIF with a thumbnail: the header alone, thumbnail size 0 x 0.
-      out.writeBuffer(b.slice(i, i + 2));
-      out.writeByte(0); out.writeByte(16);
-      out.writeBuffer(b.slice(i + 4, i + 16));
+    var isJfif = m == 0xe0 && len >= 16 && b.readByte(i + 4) == 0x4a && b.readByte(i + 5) == 0x46 &&
+      b.readByte(i + 6) == 0x49 && b.readByte(i + 7) == 0x46 && b.readByte(i + 8) == 0;
+    var isAdobe = m == 0xee && len >= 14 && b.readByte(i + 4) == 0x41 && b.readByte(i + 5) == 0x64 &&
+      b.readByte(i + 6) == 0x6f && b.readByte(i + 7) == 0x62 && b.readByte(i + 8) == 0x65;
+    if (isJfif) {
+      // The canonical JFIF header: version, units and density from the original, no thumbnail.
+      out.writeByte(0xff); out.writeByte(0xe0); out.writeByte(0); out.writeByte(16);
+      var jfif = [0x4a, 0x46, 0x49, 0x46, 0];
+      for (var q = 0; q < 5; q++) out.writeByte(jfif[q]);
+      for (q = 9; q < 16; q++) out.writeByte(b.readByte(i + q));
       out.writeByte(0); out.writeByte(0);
+    } else if (isAdobe) {
+      // The standard Adobe header: only the colour transform byte comes from the original.
+      out.writeByte(0xff); out.writeByte(0xee); out.writeByte(0); out.writeByte(14);
+      var adobe = [0x41, 0x64, 0x6f, 0x62, 0x65, 0, 100, 0, 0, 0, 0];
+      for (q = 0; q < 11; q++) out.writeByte(adobe[q]);
+      out.writeByte(b.readByte(i + 15));
     } else if (isKept(m)) {
       out.writeBuffer(b.slice(i, end));
     }
     i = end;
   }
-  return out.getLength() != n ? out : null;
+  return out;
 }
 function onlyFilter(obj, name) {
   var f = obj.get("Filter");
@@ -180,11 +191,62 @@ function onlyFilter(obj, name) {
   if (f.isArray()) return f.length == 1 && f.get(0).toString() == name;
   return f.toString() == name;
 }
+// Dictionaries rebuilt from the keys a viewer needs: any other key (a private "/Owner" whose
+// value is a name or string holding personal data) goes.
+var PAGE_KEYS = ["Type", "Parent", "Resources", "MediaBox", "CropBox", "BleedBox", "TrimBox", "ArtBox", "Contents",
+  "Rotate", "Group", "UserUnit", "Tabs"];
+var PAGES_KEYS = ["Type", "Parent", "Kids", "Count", "Resources", "MediaBox", "CropBox", "Rotate"];
+var IMAGE_KEYS = ["Type", "Subtype", "Width", "Height", "ColorSpace", "BitsPerComponent", "Filter", "DecodeParms",
+  "Decode", "Interpolate", "ImageMask", "Mask", "SMask", "Length", "Intent", "Matte", "SMaskInData"];
+function keepOnly(obj, keys) {
+  var gone = [];
+  obj.forEach(function (v, key) { if (keys.indexOf(String(key)) < 0) gone.push(key); });
+  for (var g = 0; g < gone.length; g++) obj.delete(gone[g]);
+}
+function val(obj, key) {
+  var v = obj.get(key);
+  return v && !v.isNull() ? v.valueOf() : null;
+}
+function components(img) {
+  if (val(img, "ImageMask") === true) return 1;
+  var cs = img.get("ColorSpace");
+  if (cs.isArray()) cs = cs.get(0).toString() == "/ICCBased" ? cs.get(1).get("N").valueOf() : cs.get(0).toString();
+  if (typeof cs === "number") return cs;
+  cs = String(cs);
+  if (cs == "/DeviceGray" || cs == "/CalGray" || cs == "/Indexed" || cs == "/G") return 1;
+  if (cs == "/DeviceRGB" || cs == "/CalRGB" || cs == "/Lab" || cs == "/RGB") return 3;
+  if (cs == "/DeviceCMYK" || cs == "/CMYK") return 4;
+  return 0;
+}
+function filters(obj) {
+  var f = obj.get("Filter");
+  var out = [];
+  if (!f || f.isNull()) return out;
+  if (f.isArray()) { for (var q = 0; q < f.length; q++) out.push(f.get(q).toString()); }
+  else out.push(f.toString());
+  return out;
+}
 for (var k = 1; k < doc.countObjects(); k++) {
   var so = doc.newIndirect(k, 0);
-  if (!so.isStream() || !onlyFilter(so, "/DCTDecode")) continue;
-  var stripped = stripJpeg(so.readRawStream());
-  if (stripped) so.writeRawStream(stripped);
+  if (!so.isDictionary()) continue;
+  var type = String(so.get("Type")), subtype = String(so.get("Subtype"));
+  if (type == "/Page") { keepOnly(so, PAGE_KEYS); continue; }
+  if (type == "/Pages") { keepOnly(so, PAGES_KEYS); continue; }
+  if (!so.isStream() || subtype != "/Image") continue;
+  keepOnly(so, IMAGE_KEYS);
+  var fs = filters(so);
+  if (fs.length == 1 && fs[0] == "/DCTDecode") {
+    so.writeRawStream(stripJpeg(so.readRawStream()));
+    continue;
+  }
+  // Pixels stored without a lossy or special codec: anything after the last pixel row goes.
+  var special = fs.some(function (f) { return ["/DCTDecode", "/JPXDecode", "/JBIG2Decode", "/CCITTFaxDecode"].indexOf(f) >= 0; });
+  var comps = components(so), bpc = val(so, "ImageMask") === true ? 1 : val(so, "BitsPerComponent");
+  var w = val(so, "Width"), h = val(so, "Height");
+  if (special || !comps || !bpc || !w || !h) continue;
+  var need = h * Math.ceil(w * comps * bpc / 8);
+  var data = so.readStream();
+  if (data.getLength() > need) so.writeStream(data.slice(0, need));
 }
 
 // Nothing but the pages: no document metadata, outlines, attachments, scripts, forms, tags.

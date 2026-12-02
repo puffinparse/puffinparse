@@ -257,6 +257,33 @@ async fn ocr(copy: &Path, dpi: u32, turned: &BTreeSet<usize>, scratch: &Path) ->
     Ok((text, turned_text))
 }
 
+/// OCR of every image embedded in the copy at its own resolution (poppler's `pdfimages`), one
+/// line of text per line OCR finds; images under 32 pixels either way hold no readable text.
+async fn embedded_images(copy: &Path, scratch: &Path) -> Result<String, String> {
+    let dir = scratch.join("verify-images");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let cmd = std::env::var("PDFIMAGES_CMD").unwrap_or_else(|_| "pdfimages".into());
+    run(&cmd, &["-png".as_ref(), copy.as_os_str(), dir.join("img").as_os_str()], POPPLER_HINT).await?;
+    let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(&dir)
+        .map_err(|e| e.to_string())?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|x| x == "png"))
+        .collect();
+    files.sort();
+    let mut text = String::new();
+    for f in files {
+        let head = std::fs::read(&f).map_err(|e| e.to_string())?;
+        let dim = |at: usize| head.get(at..at + 4).map_or(0, |b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]));
+        if dim(16) < 32 || dim(20) < 32 {
+            continue;
+        }
+        ocr_lines(&anonymize::page_words(&f).await?, &mut text);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(text)
+}
+
 /// Decode a PDF string's bytes: UTF-16 or UTF-8 with a byte-order mark, UTF-8, else
 /// PDFDocEncoding (read as Latin-1, which agrees with it on letters and digits).
 fn decode(bytes: &[u8]) -> String {
@@ -338,6 +365,37 @@ fn strings(data: &[u8], out: &mut String) {
                 }
                 out.push_str(&decode(&buf));
                 out.push('\n');
+                continue;
+            }
+            b'/' => {
+                // A name, with its #xx escapes decoded ("/Jane#20Q#20Doe" is "Jane Q Doe"): a
+                // private key or value can hold personal data too.
+                let start = i + 1;
+                let mut end = start;
+                while end < data.len() && !data[end].is_ascii_whitespace() && !b"()<>[]{}/%".contains(&data[end]) {
+                    end += 1;
+                }
+                let raw = &data[start..end];
+                let mut name = Vec::with_capacity(raw.len());
+                let mut k = 0;
+                while k < raw.len() {
+                    let hex = |c: u8| (c as char).to_digit(16);
+                    match (raw[k], raw.get(k + 1).and_then(|&c| hex(c)), raw.get(k + 2).and_then(|&c| hex(c))) {
+                        (b'#', Some(a), Some(b)) => {
+                            name.push((a * 16 + b) as u8);
+                            k += 3;
+                        }
+                        (c, _, _) => {
+                            name.push(c);
+                            k += 1;
+                        }
+                    }
+                }
+                if name.len() >= 2 {
+                    out.push_str(&decode(&name));
+                    out.push('\n');
+                }
+                i = end;
                 continue;
             }
             b'<' if data.get(i + 1) == Some(&b'<') => i += 1,
@@ -717,6 +775,7 @@ pub async fn check(
     dpi: u32,
     turned: &BTreeSet<usize>,
     roster: &[Term],
+    images: bool,
     scratch: &Path,
 ) -> Result<Vec<Failure>, String> {
     // People and households of the roster with two or more name words: found in any order on a
@@ -740,6 +799,10 @@ pub async fn check(
     // Every stream, binary ones too, for the known values long enough not to occur by chance.
     let long: Vec<Probe> = probes.iter().filter(|p| p.compact.chars().count() >= 5).cloned().collect();
     failed.extend(found(&binary, &long).map(|p| Failure::new("metadata", &p.kind, &p.text)));
+    // Images at their own resolution: text drawn too small to read in the page render.
+    if images {
+        failed.extend(leak("embedded image", &embedded_images(copy, scratch).await?));
+    }
     // Turned renders are searched for the replaced values only: read sideways or upside down,
     // a fake can look like some other number ("6882-6628" upside down reads "8299-2889").
     let (upright, sideways) = ocr(copy, dpi, turned, scratch).await?;
@@ -868,6 +931,15 @@ mod tests {
     }
 
     #[test]
+    fn names_are_read_with_their_escapes_decoded() {
+        let pdf = b"4 0 obj\n<< /Type /Page /XOwner /Jane#20Q#20Doe#20SSN#20123-45-6789 >>\nendobj\n";
+        let text = pdf_text(pdf);
+        assert!(text.contains("Jane Q Doe SSN 123-45-6789"), "{text}");
+        assert!(found_(&text, &probes(&[], &[t("Jane Q Doe", "term")])));
+        assert!(unreplaced_(&text, &["ssn".to_string()], &[], &[]));
+    }
+
+    #[test]
     fn a_roster_is_looked_for_as_whole_names() {
         let p = whole_probes(&[t("Jane Smith", "person"), t("Cher", "person"), t("Blue Heron Capital", "firm")]);
         assert_eq!(p.len(), 2);
@@ -926,7 +998,8 @@ mod tests {
         assert!(text.contains("Jane Doe\n"), "UTF-16 hex string: {text}");
         assert!(text.contains("Ivan Petrov"), "{text}");
         assert!(text.contains("Hello Wu"), "{text}");
-        assert!(!text.contains("Type"), "names and operators are not text: {text}");
+        assert!(text.contains("Metadata\n"), "names are read, their escapes decoded: {text}");
+        assert!(!text.contains("Tj") && !text.contains("BT"), "operators are not text: {text}");
         assert_eq!(text.matches("Wu").count(), 1, "binary streams are skipped: {text}");
     }
 }
