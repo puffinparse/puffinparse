@@ -178,8 +178,10 @@ when you create it.
   lowercased; this one is not.
 * **Pricing needs a base model** (§2). Without `AZURE_OPENAI_MODEL`, `base_model`, a deployment
   named after its model or a `set_pricing` entry the cost is `None`, and `eval run` refuses the
-  deployment. A bare `AZURE_OPENAI_MODEL` applies to every deployment, including one named after a
-  different model; give that one its own `deployment=model` entry.
+  deployment. A bare `AZURE_OPENAI_MODEL` applies only to deployments with neither a
+  `deployment=model` entry nor a name that is a known model; a deployment named after a model it
+  does not run needs its own `deployment=model` entry, which overrides the name. Only the
+  environment variable and the name price the up-front estimate: `base_model` prices the call.
 * **Without a known base model no sampling field is sent** (§3), so a reasoning deployment runs at
   its default effort, which can cost more output tokens than the OpenAI provider's `low`. A base model
   PuffinParse does not know (a fine-tune, a typo) is treated the same way.
