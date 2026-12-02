@@ -1954,15 +1954,18 @@ pub async fn anonymize(dataset_path: &Path, out: &Path, opts: &Options) -> Resul
             "Personal data was replaced with consistent fake values: digital PDFs keep their text layer (route \
              `text`); scans, pages with an invisible OCR layer, large images, turned pages, turned text that holds a \
              value, and optional layers were OCR'd and flattened (route `scan`). Each copy was checked before it was \
-             kept: `verified` means none of the values and terms it was given (nor any personal data the detectors \
-             find) is readable in its text layer (including text outside the page), in OCR of its rendered pages, \
+             kept: `verified` means none of the values and terms it was given and none of the values pattern \
+             detection finds is readable in its text layer (including text outside the page), in OCR of its rendered pages, \
              or in its metadata. It does not mean the copy is anonymous: what nobody listed and no detector finds is \
              not looked for. Each copy has an answer key (`<copy>.answers.json`) that `eval analyze` scores every \
              model against."
                 .to_string(),
-            "Detection is pattern-based plus the terms you passed, and the check reads the rendered pages with OCR, \
-             which can misread: read a few copies (document_text) for real names, firms or addresses that are left, \
-             add them as terms and run again with update=true. Copies are named doc-0001.pdf, ...; the table of \
+            "Pattern detection covers common formats only (emails, phone numbers, card numbers, IBANs, SSNs and EINs, \
+             account numbers and ids after their cue words). Any other identifier (a policy, member or account id in an \
+             unusual format) and every name not given as a term or in the roster must be listed as terms, or it stays \
+             in the copy. The check reads the rendered pages with OCR, which can misread: read a few copies \
+             (document_text) for real names, firms, addresses or numbers that are left, add them as terms and run \
+             again with update=true. Copies are named doc-0001.pdf, ...; the table of \
              original names, the real-to-fake mapping and the key are in the output's .puffinparse-anonymize/ \
              folder: never share that folder."
                 .to_string(),

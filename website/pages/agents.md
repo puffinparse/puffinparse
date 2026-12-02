@@ -235,8 +235,10 @@ consistent fake of the same shape:
   text layer (including text off the page), in OCR of its rendered pages or in its metadata, the
   copy is deleted and the document reported as skipped, with the channel, kind and shape of what
   was readable (`text layer: phone, 10 digits, 3 words`), never the value. `verified` means none
-  of the values and terms the copy was given is readable in it, not that it is anonymous: what
-  nobody listed and no pattern finds is not looked for. OCR can misread, so the agent still reads
+  of the values and terms the copy was given and none of the values pattern detection finds is
+  readable in it, not that it is anonymous: what nobody listed and no pattern finds is not looked
+  for. Every stream of the file (fonts, colour profiles, image data included) is searched for the
+  known values. OCR can misread, so the agent still reads
   a few copies. With `debug`, a failed copy and what failed in it are kept in the private folder
   below for you to look at.
 - Phone numbers are found in the shapes they are written in (`(415) 555-0134`, `415/555-0134`,
@@ -255,6 +257,11 @@ consistent fake of the same shape:
 - The real-to-fake mapping, the original file names and the key stay in the output's hidden
   `.puffinparse-anonymize/` folder (readable by you only). Never share that folder; share or upload
   only the copies. No tool result contains a real value.
+
+**Pattern detection covers common formats only:** emails, phone numbers, card numbers, IBANs, SSNs
+and EINs, and account numbers or ids after their cue words ("Account", "Policy No.", "Member ID",
+...). Any other identifier (a policy, member or account id in an unusual format) must be listed
+as a term, or it stays in the copy.
 
 Names are only found if you list them: pass `terms`, or a terms file with one list for every
 document and one per document (`{"terms": [...], "documents": {"<file>": [...]}}`, each term a

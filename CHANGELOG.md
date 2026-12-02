@@ -42,6 +42,15 @@ Python package `puffinparse` share a single version. Entries before the rename s
   "Jane Q. Doe", "PETROV IVAN").
 - `--update` keeps a copy only when the same build of the program made it and none of its fakes
   has since become a real value or name word of the run.
+- The check searches every stream of a copy, binary ones included, for the known values of at
+  least five letters and digits; JPEGs on the text route keep only what decoding needs (no ICC
+  profile, thumbnail or bytes after the end), and an inline JPEG with metadata sends the document
+  through OCR.
+- Employer identification numbers (`dd-ddddddd`, or nine digits after an EIN cue) are found under
+  the `ssn` kind; "Social Security Number" written out is an SSN cue; "A/C# 23456789",
+  "Acct.No.12345678" and "Tel.4155552673" are read; ids after "Policy No.", "Member ID", "Claim
+  number" and similar cues are replaced under the `account` kind. A value OCR split where the page
+  has no space keeps its grouping in a scan copy.
 - The text route removes a JPEG's EXIF, XMP, IPTC / Photoshop and comment segments (the image data
   stays as it is), sends PDFs with JPEG 2000 images through OCR, and the check reads image
   metadata, so a copy still carrying it fails.
