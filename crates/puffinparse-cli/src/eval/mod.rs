@@ -172,7 +172,12 @@ pub struct AnonymizeArgs {
     /// {"text": "...", "type": "person|household|firm|address|term"}.
     #[arg(long)]
     terms_file: Option<PathBuf>,
-    /// Redo an earlier replace run into the same --out folder, with the same fakes.
+    /// A roster: a terms file (same format) of many names. Each document gets, as terms, the entries
+    /// that occur in it; the final check looks for every entry of two or more words in every copy.
+    #[arg(long)]
+    roster: Option<PathBuf>,
+    /// Redo an earlier replace run into the same --out folder, with the same fakes. Documents whose
+    /// source, terms and settings are unchanged keep their verified copy.
     #[arg(long)]
     update: bool,
     /// Kinds of personal data to detect: email, phone, card, iban, ssn, account, date, id (default: email, phone, card, iban, ssn, account).
@@ -286,6 +291,7 @@ pub async fn run(cmd: EvalCommand) -> Result<()> {
                 update: a.update,
                 debug: a.debug,
                 concurrency: a.concurrency,
+                roster: a.roster,
             };
             let report = anonymize::anonymize(&a.dataset, &a.out, &opts).await.map_err(|e| anyhow!(e))?;
             println!("{}", serde_json::to_string_pretty(&report)?);

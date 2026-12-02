@@ -59,6 +59,9 @@ pub struct Options {
     pub debug: bool,
     /// Documents worked on at once; 0: half the machine's cores.
     pub concurrency: usize,
+    /// A roster: a terms file of many names, of which each document gets those that occur in it
+    /// (and the final check looks for every multi-word entry in every copy).
+    pub roster: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Serialize, Default)]
@@ -76,13 +79,18 @@ pub struct DocReport {
     /// Replace mode: fakes listed in the copy's answer key.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub answers: Option<usize>,
-    /// Replace mode: the copy passed the final check (no replaced value or term readable in its
-    /// text layer, off-page text, OCR of its rendered pages, or its metadata and strings).
+    /// Replace mode: the copy passed the final check: none of the values and terms it was given
+    /// (nor any personal data the detectors find) is readable in its text layer, off-page text,
+    /// OCR of its rendered pages, or its metadata and strings. Not a proof that it is anonymous:
+    /// what nobody listed and no detector finds is not looked for.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub verified: Option<bool>,
     /// Why there is no copy. Never contains a real value or the original file name.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub skipped: Option<String>,
+    /// Replace mode: roster entries found in the document, replaced like its terms.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub roster: Option<usize>,
     /// A copy that failed the final check: where each readable value was found, its kind and its
     /// shape (counts of digits and words), never the value.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -383,6 +391,26 @@ pub fn detect_typed(words: &[PageWord], kinds: &[String], terms: &[(String, Stri
 /// Like [`detect_typed`], with [`Term`]s (some of them matched only when capitalised).
 pub fn detect_terms(words: &[PageWord], kinds: &[String], terms: &[Term]) -> Vec<(usize, String)> {
     detect_all(words, kinds, terms).0.into_iter().collect()
+}
+
+/// The entries of a roster (a long list of names) whose whole text occurs in `words`, matched as
+/// whole terms are (case and punctuation ignored, a word hyphenated across a line joined).
+pub fn roster_hits<'a>(words: &[PageWord], roster: &'a [Term]) -> Vec<&'a Term> {
+    // Only entries whose every word is among the page's words are matched in full.
+    let mut have: std::collections::HashSet<String> = words.iter().map(|w| term_word(&w.text)).collect();
+    for pair in words.windows(2) {
+        if wraps(&pair[0], &pair[1]) {
+            have.insert(term_word(&unwrap_pair(&pair[0].text, &pair[1].text)));
+        }
+    }
+    roster
+        .iter()
+        .filter(|t| {
+            let tw: Vec<String> = t.text.split_whitespace().map(norm_word).filter(|w| !w.is_empty()).collect();
+            !tw.is_empty() && tw.iter().all(|w| have.contains(w))
+        })
+        .filter(|t| !detect_terms(words, &[], &[Term::new(&t.text, &t.kind)]).is_empty())
+        .collect()
 }
 
 /// The values the detectors find, each as the run of words one match covers ("(415)" "555-2671"
@@ -1234,6 +1262,11 @@ pub async fn anonymize(dataset_path: &Path, out: &Path, opts: &Options) -> Resul
     if opts.update && opts.mode != Mode::Replace {
         return Err("--update only applies to --mode replace".into());
     }
+    let roster = match &opts.roster {
+        Some(_) if opts.mode != Mode::Replace => return Err("--roster only applies to --mode replace".into()),
+        Some(p) => Some(replace::TermsFile::load(p)?),
+        None => None,
+    };
     std::fs::create_dir_all(out).map_err(|e| format!("cannot create {}: {e}", out.display()))?;
     let out_root = std::fs::canonicalize(out).map_err(|e| e.to_string())?;
     if out_root.starts_with(&ds.root) || ds.root.starts_with(&out_root) {
@@ -1267,6 +1300,11 @@ pub async fn anonymize(dataset_path: &Path, out: &Path, opts: &Options) -> Resul
             for d in &ds.docs {
                 all.extend(doc_terms(&d.id));
             }
+            if let Some(r) = &roster {
+                for d in &ds.docs {
+                    all.extend(r.for_doc(&d.id));
+                }
+            }
             f.register_terms(&all);
             if opts.update {
                 f.load_state(replace::load_faker_state(&out_root));
@@ -1292,7 +1330,7 @@ pub async fn anonymize(dataset_path: &Path, out: &Path, opts: &Options) -> Resul
             let name = format!("{id}.pdf");
             let dest = out_root.join(&name);
             let terms = doc_terms(&doc.id);
-            let (kinds, faker, root) = (&kinds, &faker, &ds.root);
+            let (kinds, faker, root, roster) = (&kinds, &faker, &ds.root, &roster);
             async move {
                 let path = root.join(&doc.id);
                 if doc.kind == "pdf" && pdf_needs_password(&path).await {
@@ -1313,7 +1351,10 @@ pub async fn anonymize(dataset_path: &Path, out: &Path, opts: &Options) -> Resul
                         .map_err(DocFailure::from),
                     Some(faker) => {
                         let terms = replace::expand(&terms);
-                        let job = replace::Job { kinds, terms: &terms, dpi, debug: opts.debug };
+                        let roster: Vec<Term> = roster.as_ref().map_or_else(Vec::new, |r| {
+                            r.for_doc(&doc.id).iter().map(|(t, k)| Term::new(t, k)).collect()
+                        });
+                        let job = replace::Job { kinds, terms: &terms, dpi, debug: opts.debug, roster: &roster };
                         match replace::replace_doc(root, &dest, doc, &job, faker).await {
                             Ok(r) => {
                                 rows = r
@@ -1329,6 +1370,7 @@ pub async fn anonymize(dataset_path: &Path, out: &Path, opts: &Options) -> Resul
                                     route: Some(r.route.to_string()),
                                     answers: Some(r.answers),
                                     verified: Some(true),
+                                    roster: opts.roster.as_ref().map(|_| r.roster),
                                     ..Default::default()
                                 })
                             }
@@ -1414,11 +1456,13 @@ pub async fn anonymize(dataset_path: &Path, out: &Path, opts: &Options) -> Resul
         ],
         Mode::Replace => vec![
             "Personal data was replaced with consistent fake values: digital PDFs keep their text layer (route \
-             `text`); scans, pages with an invisible OCR layer, large images, rotated pages or text, and optional \
-             layers were OCR'd and flattened (route `scan`). Each copy was checked before it was kept: no replaced \
-             value or term may be readable in its text layer (including text outside the page), in OCR of its \
-             rendered pages, or in its metadata (`verified`). Each copy has an answer key (`<copy>.answers.json`) \
-             that `eval analyze` scores every model against."
+             `text`); scans, pages with an invisible OCR layer, large images, turned pages, turned text that holds a \
+             value, and optional layers were OCR'd and flattened (route `scan`). Each copy was checked before it was \
+             kept: `verified` means none of the values and terms it was given (nor any personal data the detectors \
+             find) is readable in its text layer (including text outside the page), in OCR of its rendered pages, \
+             or in its metadata. It does not mean the copy is anonymous: what nobody listed and no detector finds is \
+             not looked for. Each copy has an answer key (`<copy>.answers.json`) that `eval analyze` scores every \
+             model against."
                 .to_string(),
             "Detection is pattern-based plus the terms you passed, and the check reads the rendered pages with OCR, \
              which can misread: read a few copies (document_text) for real names, firms or addresses that are left, \
@@ -1937,6 +1981,49 @@ doc.save({}, "");
         assert_no_leak(&report, &out, &["Jane", "Doe", "555-2671"]).await;
         let copy = std::fs::read(out.join("doc-0002.pdf")).unwrap();
         assert!(!String::from_utf8_lossy(&copy).contains("/Encrypt"), "the copy is not encrypted");
+    }
+
+    /// A roster's names become terms of the documents they occur in (in the text layer, or only
+    /// in OCR of a scan); a document without them keeps its words, even a roster name's single
+    /// word.
+    #[tokio::test]
+    async fn roster_names_found_in_a_document_are_replaced_there() {
+        if !have_engines() {
+            return;
+        }
+        let dir = crate::eval::dataset::tempdir("roster");
+        make_pdf(
+            &dir.join("a.pdf"),
+            &[(LETTER, 0, &(line(700, "Trustee: Robert Whitfield") + &line(670, "Signed by Mr. Whitfield today")))],
+            None,
+        );
+        make_pdf(&dir.join("b.pdf"), &[(LETTER, 0, &line(700, "Smith and Sons hardware, Main Street"))], None);
+        let scan = dir.with_extension("scan.pdf");
+        make_pdf(&scan, &[(LETTER, 0, &line(700, "Beneficiary Maria Gonzalez of record"))], None);
+        let img = dir.join("c");
+        let r = std::process::Command::new("pdftoppm")
+            .args(["-r", "150", "-png", "-singlefile"])
+            .arg(&scan)
+            .arg(&img)
+            .output()
+            .unwrap();
+        assert!(r.status.success());
+        let roster = dir.with_extension("roster.json");
+        let mut names: Vec<String> =
+            (0..2000).map(|i| format!("{{\"text\": \"Name{i} Person{i}\", \"type\": \"person\"}}")).collect();
+        for n in ["Robert Whitfield", "Maria Gonzalez", "Jane Smith"] {
+            names.push(format!("{{\"text\": \"{n}\", \"type\": \"person\"}}"));
+        }
+        std::fs::write(&roster, format!("{{\"terms\": [{}]}}", names.join(", "))).unwrap();
+        let out = dir.with_extension("out");
+        let opts = Options { dpi: 150, roster: Some(roster), ..Options::default() };
+        let report = anonymize(&dir, &out, &opts).await.unwrap();
+        let found: Vec<Option<usize>> = report.docs.iter().map(|d| d.roster).collect();
+        assert_eq!(found, [Some(1), Some(0), Some(1)], "{report:?}");
+        assert!(report.docs.iter().all(|d| d.verified == Some(true)), "{report:?}");
+        assert_no_leak(&report, &out, &["Whitfield", "Gonzalez", "Maria"]).await;
+        let b = everything(&out.join("doc-0002.pdf")).await;
+        assert!(has_word(&b, "Smith"), "a single word of a roster name is not replaced where the name is not");
     }
 
     #[test]

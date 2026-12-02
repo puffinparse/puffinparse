@@ -572,10 +572,36 @@ pub struct Job<'a> {
     pub dpi: u32,
     /// Keep a copy that failed the check in the private state folder (see [`keep_for_debug`]).
     pub debug: bool,
+    /// The roster's entries for this document: those found in it become terms; the final check
+    /// looks for every entry of two or more words.
+    pub roster: &'a [Term],
+}
+
+impl Job<'_> {
+    /// The same job with other terms.
+    fn with_terms<'b>(&'b self, terms: &'b [Term]) -> Job<'b> {
+        Job { kinds: self.kinds, terms, dpi: self.dpi, debug: self.debug, roster: self.roster }
+    }
+}
+
+/// Roster entries found in `words` that are not terms yet, as terms (person and household names
+/// also word by word, see [`expand`]).
+fn roster_terms(words: &[PageWord], job: &Job<'_>) -> Vec<Term> {
+    let hits: Vec<(String, String)> = anonymize::roster_hits(words, job.roster)
+        .into_iter()
+        .filter(|t| !job.terms.iter().any(|have| have.text.eq_ignore_ascii_case(&t.text) && !have.cased))
+        .map(|t| (t.text.clone(), t.kind.clone()))
+        .collect();
+    expand(&hits)
+        .into_iter()
+        .filter(|t| !job.terms.iter().any(|have| have.text.eq_ignore_ascii_case(&t.text) && have.cased == t.cased))
+        .collect()
 }
 
 /// What one document's replacement produced.
 pub struct DocResult {
+    /// Roster entries found in the document.
+    pub roster: usize,
     pub pages: usize,
     pub counts: BTreeMap<String, usize>,
     pub route: &'static str,
@@ -592,6 +618,8 @@ struct Edited {
     remaining: String,
     /// Pages with text that does not run left to right (OCR'd in every direction by the check).
     turned: BTreeSet<usize>,
+    /// Roster entries found only by OCR, as terms (besides the job's).
+    extra_terms: Vec<Term>,
 }
 
 fn norm(s: &str) -> String {
@@ -792,7 +820,14 @@ async fn text_pdf(
     if !out.status.success() || !dest.exists() {
         return Err(format!("mutool run failed: {}", String::from_utf8_lossy(&out.stderr).trim()));
     }
-    Ok(Edited { pages: pages.len(), route: "text", planned: all, remaining: rest.join("\n"), turned: BTreeSet::new() })
+    Ok(Edited {
+        pages: pages.len(),
+        route: "text",
+        planned: all,
+        remaining: rest.join("\n"),
+        turned: BTreeSet::new(),
+        extra_terms: Vec::new(),
+    })
 }
 
 /// A scan (or an image, or a PDF whose text layer cannot be trusted): OCR word boxes, fakes drawn
@@ -815,11 +850,30 @@ async fn scanned(
     skip: &[String],
 ) -> Result<Edited, String> {
     let (images, page_dpi) = anonymize::page_images(doc, src, scratch, job.dpi).await?;
+    let mut read = Vec::new();
+    for (file, img) in images {
+        read.push((anonymize::page_words(&file).await?, img));
+    }
+    // Roster entries OCR reads anywhere in the document are terms on every page.
+    let all_words: Vec<PageWord> = read.iter().flat_map(|(w, _)| w.iter().cloned()).collect();
+    let extra_terms = roster_terms(&all_words, job);
+    let doc_terms: Vec<Term> = job.terms.iter().chain(&extra_terms).cloned().collect();
+    let doc_job = job.with_terms(&doc_terms);
+    let job = &doc_job;
+    let known: Vec<Known> = if extra_terms.is_empty() {
+        known.to_vec()
+    } else {
+        let mut k = known.to_vec();
+        k.extend(known_values(&[], &extra_terms));
+        k.sort_by_key(|k| std::cmp::Reverse(k.compact.chars().count()));
+        k
+    };
+    let known = &known[..];
     let mut pages = Vec::new();
     let mut all = Vec::new();
     let mut rest = Vec::new();
     let mut turned = BTreeSet::new();
-    for (pi, (file, img)) in images.into_iter().enumerate() {
+    for (pi, (mut words, img)) in read.into_iter().enumerate() {
         // Text of the PDF's own layer that does not run left to right: replaced from the layer
         // below, so OCR's (often partial) reading of it is left out here.
         let page = layer.get(pi);
@@ -827,7 +881,6 @@ async fn scanned(
             page.map(|p| p.words.iter().filter(|w| !w.horizontal()).collect()).unwrap_or_default();
         let turned_boxes: Vec<core::BBox> =
             page.map(|p| stext_words(p, &turned_words)).unwrap_or_default().into_iter().map(|w| w.bbox).collect();
-        let mut words = anonymize::page_words(&file).await?;
         words.retain(|w| !turned_boxes.iter().any(|b| overlap(&w.bbox, b) > 0.3));
         let planned = plan(find_page(&words, job, known, skip), faker)?;
         rest.push(remaining(&words, &planned));
@@ -891,7 +944,7 @@ async fn scanned(
         pages.push((img, marks));
     }
     anonymize::flatten(&pages, page_dpi, dest, scratch).await?;
-    Ok(Edited { pages: pages.len(), route: "scan", planned: all, remaining: rest.join("\n"), turned })
+    Ok(Edited { pages: pages.len(), route: "scan", planned: all, remaining: rest.join("\n"), turned, extra_terms })
 }
 
 /// The share of `a`'s area that lies inside `b`.
@@ -963,12 +1016,12 @@ pub async fn replace_doc(
 
 /// The (kind, real) values the detectors and terms find in the two texts the final check reads
 /// from a PDF's own text layer: poppler's (over an area far larger than the page) and MuPDF's.
-async fn layer_values(src: &Path, layer: &[stext::Page], job: &Job<'_>) -> Result<Vec<(String, String)>, String> {
-    let mut out = values_in_text(&verify::text_layer(src).await?, job);
+fn layer_values(poppler: &str, layer: &[stext::Page], job: &Job<'_>) -> Vec<(String, String)> {
+    let mut out = values_in_text(poppler, job);
     out.extend(values_in_text(&verify::stext_text(layer), job));
     let mut seen = BTreeSet::new();
     out.retain(|v| seen.insert(v.clone()));
-    Ok(out)
+    out
 }
 
 fn reals(planned: &[Planned]) -> Vec<(String, String)> {
@@ -988,9 +1041,17 @@ async fn replace_checked(
     // it passed, so an interrupted run never leaves an unchecked copy in the output.
     let ext = dest.extension().and_then(|e| e.to_str()).unwrap_or("pdf");
     let work = scratch.join(format!("checked-copy.{ext}"));
-    let layer = if doc.kind == "pdf" { stext::read(&src, scratch).await? } else { Vec::new() };
+    let pdf = doc.kind == "pdf";
+    let layer = if pdf { stext::read(&src, scratch).await? } else { Vec::new() };
+    let poppler = if pdf { verify::text_layer(&src).await? } else { String::new() };
+    // Roster entries in the original's own text layer become terms of this document.
+    let mut words = verify::text_words(&poppler);
+    words.extend(verify::text_words(&verify::stext_text(&layer)));
+    let doc_terms: Vec<Term> = job.terms.iter().cloned().chain(roster_terms(&words, job)).collect();
+    let doc_job = job.with_terms(&doc_terms);
+    let job = &doc_job;
     // What the original's own text layer holds, as each of the check's readings of it finds it.
-    let from_layer = if doc.kind == "pdf" { layer_values(&src, &layer, job).await? } else { Vec::new() };
+    let from_layer = layer_values(&poppler, &layer, job);
     let known = known_values(&from_layer, job.terms);
     let text_route = doc.kind == "pdf" && scan_reason(&src, &layer, job, &known, scratch).await?.is_none();
     let mut edited = if text_route {
@@ -1051,6 +1112,11 @@ async fn replace_checked(
         planned.append(&mut again.planned);
         again.planned = planned;
         again.turned = std::mem::take(&mut edited.turned);
+        for t in std::mem::take(&mut edited.extra_terms) {
+            if !again.extra_terms.contains(&t) {
+                again.extra_terms.push(t);
+            }
+        }
         edited = again;
         failed = check(&edited, &earlier, &from_layer, &work, job, scratch).await?;
     }
@@ -1071,9 +1137,11 @@ async fn replace_checked(
     if std::fs::rename(&work, dest).is_err() {
         std::fs::copy(&work, dest).map_err(|e| e.to_string())?;
     }
-    let answers = write_answers(dest, &edited.planned, &edited.remaining, job.terms)?;
+    let terms: Vec<Term> = job.terms.iter().chain(&edited.extra_terms).cloned().collect();
+    let answers = write_answers(dest, &edited.planned, &edited.remaining, &terms)?;
     let (counts, mapping) = tally(&edited.planned);
-    Ok(DocResult { pages: edited.pages, counts, route: edited.route, mapping, answers })
+    let roster = terms.iter().filter(|t| !t.cased && job.roster.iter().any(|r| r.text == t.text)).count();
+    Ok(DocResult { roster, pages: edited.pages, counts, route: edited.route, mapping, answers })
 }
 
 /// With `--debug`, a copy that failed the check is kept in the output's private state folder
@@ -1118,7 +1186,10 @@ async fn check(
     let mut values = reals(&edited.planned);
     values.extend(reals(earlier));
     values.extend(from_layer.iter().cloned());
-    let probes = verify::probes(&values, job.terms);
+    let terms: Vec<Term> = job.terms.iter().chain(&edited.extra_terms).cloned().collect();
+    let mut probes = verify::probes(&values, &terms);
+    // Every roster entry of two or more words, found in this document or not.
+    probes.extend(verify::whole_probes(job.roster));
     let fakes: Vec<String> = edited.planned.iter().map(|p| p.fake.clone()).collect();
     let kept: Vec<String> = edited.remaining.split_whitespace().map(str::to_string).collect();
     verify::check(copy, &probes, job.kinds, &fakes, &kept, job.dpi, &edited.turned, scratch).await
@@ -1364,7 +1435,7 @@ mod tests {
     }
 
     fn job<'a>(kinds: &'a [String], terms: &'a [Term]) -> Job<'a> {
-        Job { kinds, terms, dpi: 150, debug: false }
+        Job { kinds, terms, dpi: 150, debug: false, roster: &[] }
     }
 
     /// A value read whole in one text (a text layer) is found again in another reading's words

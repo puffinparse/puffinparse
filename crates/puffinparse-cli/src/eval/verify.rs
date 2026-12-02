@@ -150,6 +150,16 @@ pub fn probes(values: &[(String, String)], terms: &[Term]) -> Vec<Probe> {
     out.into_iter().map(|((compact, cased), (kind, text))| Probe { compact, cased, kind, text }).collect()
 }
 
+/// Probes for the entries of a roster that have two or more words, each as a whole ("Jane
+/// Doe", never "Doe" alone, which would fail half the documents of a dataset on common words).
+pub fn whole_probes(roster: &[Term]) -> Vec<Probe> {
+    roster
+        .iter()
+        .filter(|t| runs(&t.text).len() >= 2)
+        .map(|t| Probe { compact: compact(&t.text), cased: false, kind: t.kind.clone(), text: t.text.clone() })
+        .collect()
+}
+
 /// The first probe readable in `text`, on word boundaries: a probe matches whole runs of
 /// letters and digits, possibly several in a row ("Jane Doe", "524-8061", "5248061").
 pub fn found<'a>(text: &str, probes: &'a [Probe]) -> Option<&'a Probe> {
@@ -559,6 +569,14 @@ mod tests {
         assert!(found_("BLUE HERON fund", &p), "two adjacent words of a firm");
         assert!(!found_("a blue sky over Heron Lake", &p), "one common word alone is not the firm");
         assert!(!found_("call 575 555 0123", &p));
+    }
+
+    #[test]
+    fn a_roster_is_looked_for_as_whole_names() {
+        let p = whole_probes(&[t("Jane Smith", "person"), t("Cher", "person"), t("Blue Heron Capital", "firm")]);
+        assert_eq!(p.len(), 2);
+        assert!(found_("Signed JANE SMITH", &p) && found_("blue heron capital fund", &p));
+        assert!(!found_("Smith and Sons; Jane Street", &p) && !found_("Cher", &p));
     }
 
     #[test]

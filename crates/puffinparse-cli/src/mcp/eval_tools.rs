@@ -719,7 +719,7 @@ async fn open_viewer(cfg: &Config, args: &Map<String, Value>) -> Result<ToolOutp
 async fn anonymize_dataset(cfg: &Config, args: &Map<String, Value>) -> Result<ToolOutput, String> {
     let a = Args::new(
         args,
-        &["dataset", "out", "mode", "terms", "terms_file", "update", "kinds", "dpi", "debug", "concurrency"],
+        &["dataset", "out", "mode", "terms", "terms_file", "update", "kinds", "dpi", "debug", "concurrency", "roster"],
     )?;
     let dataset = local_path(cfg, &a.required_string("dataset")?)?;
     let out = writable_path(cfg, &a.required_string("out")?)?;
@@ -741,6 +741,10 @@ async fn anonymize_dataset(cfg: &Config, args: &Map<String, Value>) -> Result<To
         update: a.bool("update")?.unwrap_or(false),
         debug: a.bool("debug")?.unwrap_or(false),
         concurrency: a.count("concurrency", 0, 1024)?,
+        roster: match a.string("roster")? {
+            Some(p) => Some(local_path(cfg, &p)?),
+            None => None,
+        },
     };
     let report = anonymize::anonymize(&dataset, &out, &opts).await?;
     // The report counts values by kind; it never contains a real value (nor a fake one).
@@ -986,7 +990,8 @@ pub(crate) fn definitions(features: Features) -> Vec<Value> {
                 "mode": { "type": "string", "enum": ["replace", "redact"], "description": "replace (default) or redact." },
                 "terms": { "type": "array", "items": { "type": "string" }, "description": "Names, companies, addresses or other phrases to replace, for every document." },
                 "terms_file": { "type": "string", "description": "Local JSON file of typed terms: {\"terms\": [...], \"documents\": {\"<file>\": [...]}}, each term a string or {\"text\": ..., \"type\": \"person|household|firm|address|term\"}." },
-                "update": { "type": "boolean", "description": "Redo an earlier replace run into the same out folder with the same fakes (after adding terms you found)." },
+                "roster": { "type": "string", "description": "Local JSON file of many names, in the terms_file format: each document gets the entries that occur in it as terms, and the final check looks for every entry of two or more words in every copy." },
+                "update": { "type": "boolean", "description": "Redo an earlier replace run into the same out folder with the same fakes (after adding terms you found). Documents whose source, terms and settings are unchanged keep their verified copy." },
                 "kinds": { "type": "array", "items": { "type": "string", "enum": anonymize::ALL_KINDS },
                     "description": "Patterns to detect (default email, phone, card, iban, ssn, account)." },
                 "dpi": { "type": "integer", "minimum": 72, "maximum": 400, "description": "Rendering resolution for scans (default 150)." },
