@@ -695,6 +695,56 @@ pub fn png_image(data: &[u8]) -> Result<PageImage, String> {
     Ok(PageImage::Png { idat, width: w, height: h, components })
 }
 
+/// Width and height of a PNG (from its header) or a JPEG (from its frame header, any number of
+/// colour components).
+fn image_size(data: &[u8]) -> Option<(u32, u32)> {
+    if data.starts_with(&[0x89, b'P', b'N', b'G']) && data.len() >= 24 && &data[12..16] == b"IHDR" {
+        let n = |i: usize| u32::from_be_bytes([data[i], data[i + 1], data[i + 2], data[i + 3]]);
+        return Some((n(16), n(20)));
+    }
+    let mut i = 2;
+    while data.starts_with(&[0xff, 0xd8]) && i + 9 < data.len() {
+        if data[i] != 0xff || matches!(data[i + 1], 0xd8 | 0x01 | 0xd0..=0xd7 | 0xff) {
+            i += 1;
+            continue;
+        }
+        if matches!(data[i + 1], 0xc0..=0xc3 | 0xc5..=0xc7 | 0xc9..=0xcb | 0xcd..=0xcf) {
+            let h = u16::from_be_bytes([data[i + 5], data[i + 6]]) as u32;
+            let w = u16::from_be_bytes([data[i + 7], data[i + 8]]) as u32;
+            return Some((w, h));
+        }
+        i += 2 + u16::from_be_bytes([data[i + 2], data[i + 3]]) as usize;
+    }
+    None
+}
+
+/// An image the PDF writer cannot embed as it is (a PNG with transparency, a palette,
+/// interlacing or 16 bits; a CMYK JPEG), decoded by MuPDF and written again as an 8-bit RGB PNG
+/// of the same size, transparency flattened onto white.
+async fn reencode(path: &Path, size: Option<(u32, u32)>, scratch: &Path) -> Result<(PathBuf, PageImage), String> {
+    let out = scratch.join("reencoded.png");
+    let cmd = super::stext::mutool_cmd();
+    let mut c = tokio::process::Command::new(&cmd);
+    c.args(["draw", "-q", "-c", "rgb"]);
+    if let Some((w, h)) = size {
+        c.arg("-w").arg(w.to_string()).arg("-h").arg(h.to_string());
+    }
+    let res = c
+        .arg("-o")
+        .arg(&out)
+        .arg(path)
+        .arg("1")
+        .output()
+        .await
+        .map_err(|e| format!("cannot run {cmd} to read this image ({}): {e}", super::stext::MUTOOL_HINT))?;
+    if !res.status.success() {
+        return Err(format!("the image could not be read: {}", String::from_utf8_lossy(&res.stderr).trim()));
+    }
+    let data = std::fs::read(&out).map_err(|e| e.to_string())?;
+    let img = png_image(&data)?;
+    Ok((out, img))
+}
+
 /// Something painted over a page image: a black box (redact), or a white box with a fake value
 /// drawn on it (replace).
 #[derive(Debug, Clone)]
@@ -1027,13 +1077,23 @@ pub(super) async fn page_images(
         }
         "jpg" | "jpeg" => {
             let data = std::fs::read(path).map_err(|e| e.to_string())?;
-            let (width, height) = jpeg_size(&data).ok_or("unsupported JPEG (CMYK or damaged)")?;
-            let components = jpeg_components(&data);
-            (vec![(path.to_path_buf(), PageImage::Jpeg { data, width, height, components })], 150)
+            match jpeg_size(&data) {
+                Some((width, height)) => {
+                    let components = jpeg_components(&data);
+                    (vec![(path.to_path_buf(), PageImage::Jpeg { data, width, height, components })], 150)
+                }
+                // CMYK, or a JPEG the header reader does not know: decoded and written again.
+                None => (vec![reencode(path, image_size(&data), scratch).await?], 150),
+            }
         }
         "png" => {
             let data = std::fs::read(path).map_err(|e| e.to_string())?;
-            (vec![(path.to_path_buf(), png_image(&data)?)], 150)
+            match png_image(&data) {
+                Ok(img) => (vec![(path.to_path_buf(), img)], 150),
+                // Transparency (flattened onto white), a palette, interlacing, 16 bits: decoded
+                // and written again as a plain 8-bit RGB PNG.
+                Err(_) => (vec![reencode(path, image_size(&data), scratch).await?], 150),
+            }
         }
         other => return Err(format!(".{other} files are not supported; convert to PDF first")),
     };
@@ -1769,6 +1829,108 @@ doc.save({}, "");
             anonymize(&dir, &out, &Options { dpi: 150, terms_file: Some(terms), ..Options::default() }).await.unwrap();
         assert_eq!(report.docs[0].route.as_deref(), Some("scan"), "{report:?}");
         assert_no_leak(&report, &out, &["Jane", "Doe"]).await;
+    }
+
+    /// A PNG from 8-bit grey pixels: with a 256-entry grey palette (colour type 3), or grey and
+    /// Adam7-interlaced.
+    fn grey_png(w: usize, h: usize, px: &[u8], palette: bool) -> Vec<u8> {
+        use std::io::Write;
+        let chunk = |kind: &[u8], body: &[u8]| {
+            let mut crc = flate2::Crc::new();
+            crc.update(kind);
+            crc.update(body);
+            let mut c = (body.len() as u32).to_be_bytes().to_vec();
+            c.extend_from_slice(kind);
+            c.extend_from_slice(body);
+            c.extend_from_slice(&crc.sum().to_be_bytes());
+            c
+        };
+        let mut raw = Vec::new();
+        let passes: &[(usize, usize, usize, usize)] = if palette {
+            &[(0, 0, 1, 1)]
+        } else {
+            &[(0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4), (0, 2, 2, 4), (1, 0, 2, 2), (0, 1, 1, 2)]
+        };
+        for &(x0, y0, dx, dy) in passes {
+            if x0 >= w || y0 >= h {
+                continue;
+            }
+            for y in (y0..h).step_by(dy) {
+                raw.push(0);
+                raw.extend((x0..w).step_by(dx).map(|x| px[y * w + x]));
+            }
+        }
+        let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+        z.write_all(&raw).unwrap();
+        let mut ihdr = (w as u32).to_be_bytes().to_vec();
+        ihdr.extend_from_slice(&(h as u32).to_be_bytes());
+        ihdr.extend_from_slice(&[8, if palette { 3 } else { 0 }, 0, 0, u8::from(!palette)]);
+        let mut png = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
+        png.extend(chunk(b"IHDR", &ihdr));
+        if palette {
+            let plte: Vec<u8> = (0..=255u8).flat_map(|g| [g, g, g]).collect();
+            png.extend(chunk(b"PLTE", &plte));
+        }
+        png.extend(chunk(b"IDAT", &z.finish().unwrap()));
+        png.extend(chunk(b"IEND", &[]));
+        png
+    }
+
+    /// Images the PDF writer cannot embed as they are (transparency, a palette, interlacing, a
+    /// CMYK JPEG) are decoded and written again instead of refused.
+    #[tokio::test]
+    async fn images_with_transparency_a_palette_interlacing_or_cmyk_are_read() {
+        if !have_engines() {
+            return;
+        }
+        let dir = crate::eval::dataset::tempdir("images");
+        let src = dir.with_extension("src.pdf");
+        let card = "BT /F1 24 Tf 20 100 Td (Statement for Jane Doe) Tj ET\nBT /F1 24 Tf 20 50 Td (Call 415 555 2671 today) Tj ET\n";
+        make_pdf(&src, &[("[0, 0, 500, 150]", 0, card)], None);
+        let js = dir.with_extension("img.js");
+        let path = |p: PathBuf| serde_json::to_string(&p.to_string_lossy()).unwrap();
+        let grey = dir.with_extension("pgm");
+        std::fs::write(
+            &js,
+            format!(
+                "var page = Document.openDocument({}).loadPage(0); var m = Matrix.scale(3, 3);\n\
+                 page.toPixmap(m, ColorSpace.DeviceRGB, true).saveAsPNG({});\n\
+                 page.toPixmap(m, ColorSpace.DeviceCMYK, false).saveAsJPEG({}, 90);\n\
+                 page.toPixmap(m, ColorSpace.DeviceGray, false).saveAsPNM({});\n",
+                path(src.clone()),
+                path(dir.join("alpha.png")),
+                path(dir.join("cmyk.jpg")),
+                path(grey.clone())
+            ),
+        )
+        .unwrap();
+        let r = std::process::Command::new(crate::eval::stext::mutool_cmd()).arg("run").arg(&js).output().unwrap();
+        assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+        // P5 <w> <h> 255 <pixels>
+        let pgm = std::fs::read(&grey).unwrap();
+        let head: Vec<String> =
+            String::from_utf8_lossy(&pgm[..20]).split_whitespace().take(4).map(str::to_string).collect();
+        let (w, h): (usize, usize) = (head[1].parse().unwrap(), head[2].parse().unwrap());
+        let px = &pgm[pgm.len() - w * h..];
+        std::fs::write(dir.join("palette.png"), grey_png(w, h, px, true)).unwrap();
+        std::fs::write(dir.join("interlaced.png"), grey_png(w, h, px, false)).unwrap();
+        for (name, why) in [("alpha.png", "transparency"), ("palette.png", "palette"), ("interlaced.png", "interlaced")]
+        {
+            let data = std::fs::read(dir.join(name)).unwrap();
+            assert!(png_image(&data).is_err(), "{name}: the PDF writer cannot embed a PNG with {why} as it is");
+        }
+        assert!(jpeg_size(&std::fs::read(dir.join("cmyk.jpg")).unwrap()).is_none(), "a CMYK JPEG");
+        let terms = dir.with_extension("terms.json");
+        std::fs::write(&terms, r#"{"terms": [{"text": "Jane Doe", "type": "person"}]}"#).unwrap();
+        let out = dir.with_extension("out");
+        let report =
+            anonymize(&dir, &out, &Options { dpi: 150, terms_file: Some(terms), ..Options::default() }).await.unwrap();
+        assert_eq!(report.docs.len(), 4, "{report:?}");
+        for d in &report.docs {
+            assert_eq!((d.route.as_deref(), d.verified), (Some("scan"), Some(true)), "{d:?}");
+            assert!(d.redactions.contains_key("person") && d.redactions.contains_key("phone"), "{d:?}");
+        }
+        assert_no_leak(&report, &out, &["Jane", "Doe", "2671"]).await;
     }
 
     /// Short and lowercase name parts, false positives, neutral names, update and clean failure.

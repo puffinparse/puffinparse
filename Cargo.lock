@@ -1419,6 +1419,7 @@ dependencies = [
  "chrono",
  "clap",
  "comfy-table",
+ "flate2",
  "futures",
  "indicatif",
  "puffinparse-core",
