@@ -321,11 +321,11 @@ page per provider.
 | `openai/gpt-5.6-terra` | parse, ocr, extract | $0.0114 · $0.0114 · $0.0114 | OpenAI Responses API, gpt-5.6-terra (balanced capability/price) |
 | `openai/gpt-5.6-sol` | parse, ocr, extract | $0.0285 · $0.0285 · $0.0285 | OpenAI Responses API, gpt-5.6-sol (flagship GPT-5.6) |
 
-**Azure OpenAI** · `AZURE_OPENAI_API_KEY` + `AZURE_OPENAI_ENDPOINT` · live-verified — The OpenAI provider's Responses API call against your own Azure OpenAI resource (`/openai/v1/responses`). The model part is **your deployment name**, case kept: `azure_openai/<deployment-name>`. A deployment name does not reveal its model, so set `AZURE_OPENAI_MODEL` (or `provider_options.base_model`) to the OpenAI model it runs to get OpenAI's per-token list price; otherwise the cost is unknown. [Details](https://github.com/ajinkyashejul/puffinparse/blob/main/docs/providers/azure-openai.md).
+**Azure OpenAI** · `AZURE_OPENAI_API_KEY` + `AZURE_OPENAI_ENDPOINT` · live-verified — The OpenAI provider's Responses API call against your own Azure OpenAI resource (`/openai/v1/responses`). The model part is **your deployment name**, case kept: `azure_openai/<deployment-name>`. A deployment name does not reveal its model, so set `AZURE_OPENAI_MODEL` (one model, or `deployment=model,...` per deployment) or `provider_options.base_model` to the OpenAI model it runs to get OpenAI's per-token list price; a deployment named after its model (`gpt-6.1-sol`) is priced as that model. `base_model` prices only the call's cost: estimates (and `eval run` budgets) need `AZURE_OPENAI_MODEL` or a deployment named after its model. Otherwise the cost is unknown. [Details](https://github.com/ajinkyashejul/puffinparse/blob/main/docs/providers/azure-openai.md).
 
 | Model | Modes | List price / page (parse · ocr · extract) | Notes |
 |---|---|---|---|
-| `azure_openai/<deployment-name>` | parse `*`, ocr `*`, extract `*` | priced as `AZURE_OPENAI_MODEL`, else unknown | Your deployment, any name of 1–64 characters from `A-Z a-z 0-9 . _ -`; PDF input depends on the deployment |
+| `azure_openai/<deployment-name>` | parse `*`, ocr `*`, extract `*` | priced as its base model (`AZURE_OPENAI_MODEL` or the deployment name), else unknown | Your deployment, any name of 1–64 characters from `A-Z a-z 0-9 . _ -`; PDF input depends on the deployment |
 
 **Anthropic (Claude)** · `ANTHROPIC_API_KEY` · docs-only — Vision transcription through the Messages API. Per-page prices are estimates.
 
