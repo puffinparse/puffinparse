@@ -9,7 +9,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.6"
+version = "0.2.0"
 edition = "2021"
 rust-version = "1.80"
 license = "MIT"
@@ -21,7 +21,7 @@ keywords = ["ocr", "document-parsing", "pdf", "api", "benchmark"]
 categories = ["api-bindings", "text-processing"]
 
 [workspace.dependencies]
-puffinparse-core = { path = "crates/puffinparse-core", version = "0.1.6" }
+puffinparse-core = { path = "crates/puffinparse-core", version = "0.2.0" }
 reqwest = { version = "0.13", default-features = false, features = ["json", "multipart", "rustls", "stream", "gzip"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "fs", "time", "sync"] }
 serde = { version = "1", features = ["derive"] }

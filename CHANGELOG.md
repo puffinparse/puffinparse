@@ -9,6 +9,8 @@ Python package `puffinparse` share a single version. Entries before the rename s
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-02
+
 ### Changed
 
 - Python 3.10 or newer is now required (was 3.9). Python 3.9 reached end of life in October 2025
@@ -606,7 +608,8 @@ Initial release.
   across the three providers; `bench run` disables provider result caches by
   default (`--allow-cache` to opt out) so latency reflects real work.
 
-[Unreleased]: https://github.com/ajinkyashejul/puffinparse/compare/v0.1.6...HEAD
+[Unreleased]: https://github.com/puffinparse/puffinparse/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/puffinparse/puffinparse/compare/v0.1.6...v0.2.0
 [0.1.6]: https://github.com/ajinkyashejul/puffinparse/compare/v0.1.5...v0.1.6
 [0.1.5]: https://github.com/ajinkyashejul/puffinparse/compare/v0.1.4...v0.1.5
 [0.1.4]: https://github.com/ajinkyashejul/puffinparse/compare/v0.1.3...v0.1.4

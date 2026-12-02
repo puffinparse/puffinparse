@@ -19,7 +19,7 @@ path = "src/main.rs"
 
 [dependencies]
 puffinparse-core = { workspace = true }
-puffinparse-server = { path = "../puffinparse-server", version = "0.1.6" }
+puffinparse-server = { path = "../puffinparse-server", version = "0.2.0" }
 # `io-std` + `io-util`: `puffinparse mcp` speaks JSON-RPC over stdin / stdout.
 tokio = { workspace = true, features = ["io-std", "io-util", "net", "process", "signal"] }
 serde = { workspace = true }
