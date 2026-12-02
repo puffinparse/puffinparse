@@ -1904,7 +1904,7 @@ pub async fn anonymize(dataset_path: &Path, out: &Path, opts: &Options) -> Resul
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn w(text: &str) -> PageWord {
@@ -2584,6 +2584,103 @@ doc.save({}, "");
         for w in alias.split(' ') {
             assert!(!key.contains(w), "{w} of {alias} is still a fake in {key}");
         }
+    }
+
+    /// A JPEG with the metadata a camera or editor writes: EXIF Artist and Copyright (with an
+    /// email) in APP1, and a comment with an SSN.
+    pub(crate) fn jpeg_with_metadata(jpeg: &[u8]) -> Vec<u8> {
+        let seg = |marker: u8, body: &[u8]| {
+            let mut v = vec![0xff, marker];
+            v.extend_from_slice(&((body.len() + 2) as u16).to_be_bytes());
+            v.extend_from_slice(body);
+            v
+        };
+        // A big-endian TIFF with one IFD of two ASCII entries.
+        let (artist, copyright) = (b"Jane Q Doe\0".to_vec(), b"Copyright Jane Q Doe jane.doe@example.org\0".to_vec());
+        let mut tiff = b"MM\0*\0\0\0\x08".to_vec();
+        tiff.extend_from_slice(&2u16.to_be_bytes());
+        let data_at = 8 + 2 + 2 * 12 + 4;
+        for (tag, value, at) in [(0x013bu16, &artist, data_at), (0x8298u16, &copyright, data_at + artist.len())] {
+            tiff.extend_from_slice(&tag.to_be_bytes());
+            tiff.extend_from_slice(&2u16.to_be_bytes());
+            tiff.extend_from_slice(&(value.len() as u32).to_be_bytes());
+            tiff.extend_from_slice(&(at as u32).to_be_bytes());
+        }
+        tiff.extend_from_slice(&0u32.to_be_bytes());
+        tiff.extend_from_slice(&artist);
+        tiff.extend_from_slice(&copyright);
+        let mut exif = b"Exif\0\0".to_vec();
+        exif.extend_from_slice(&tiff);
+        let mut out = jpeg[..2].to_vec();
+        out.extend(seg(0xe1, &exif));
+        out.extend(seg(0xfe, b"owner SSN 123-45-6789"));
+        out.extend_from_slice(&jpeg[2..]);
+        out
+    }
+
+    /// A digital page with a photo whose JPEG carries a name, an email and an SSN in its metadata:
+    /// the text route keeps the image but not its metadata, and the copy holds none of them.
+    #[tokio::test]
+    async fn a_jpegs_metadata_is_removed_on_the_text_route() {
+        if !have_engines() {
+            return;
+        }
+        let dir = crate::eval::dataset::tempdir("exif");
+        let photo = dir.with_extension("photo.jpg");
+        let js = dir.with_extension("photo.js");
+        let path = |p: &Path| serde_json::to_string(&p.to_string_lossy()).unwrap();
+        let src = dir.with_extension("src.pdf");
+        make_pdf(
+            &src,
+            &[("[0, 0, 200, 100]", 0, "0.8 g 0 0 200 100 re f 0 g BT /F1 20 Tf 20 40 Td (Photo) Tj ET\n")],
+            None,
+        );
+        std::fs::write(
+            &js,
+            format!(
+                "Document.openDocument({}).loadPage(0).toPixmap(Matrix.identity, ColorSpace.DeviceRGB, false).saveAsJPEG({}, 80);",
+                path(&src),
+                path(&photo)
+            ),
+        )
+        .unwrap();
+        let r = std::process::Command::new(crate::eval::stext::mutool_cmd()).arg("run").arg(&js).output().unwrap();
+        assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+        let tagged = dir.with_extension("tagged.jpg");
+        std::fs::write(&tagged, jpeg_with_metadata(&std::fs::read(&photo).unwrap())).unwrap();
+        let script = format!(
+            r#"var doc = new PDFDocument();
+var font = doc.addSimpleFont(new Font("Helvetica"), "Latin");
+var image = doc.addImage(new Image({}));
+var res = doc.addObject({{ Font: {{ F1: font }}, XObject: {{ Im0: image }} }});
+var c = "BT /F1 12 Tf 72 700 Td (Monthly statement of activity for the period shown below.) Tj ET\nBT /F1 12 Tf 72 680 Td (Thank you for banking with us.) Tj ET\nq 100 0 0 50 72 560 cm /Im0 Do Q\n";
+doc.insertPage(-1, doc.addPage([0, 0, 612, 792], 0, res, c));
+doc.save({}, "");
+"#,
+            path(&tagged),
+            path(&dir.join("photo.pdf"))
+        );
+        std::fs::write(&js, script).unwrap();
+        let r = std::process::Command::new(crate::eval::stext::mutool_cmd()).arg("run").arg(&js).output().unwrap();
+        assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+        let original = std::fs::read(dir.join("photo.pdf")).unwrap();
+        assert!(original.windows(10).any(|w| w == b"Jane Q Doe"), "the metadata is in the original");
+        let terms = dir.with_extension("terms.json");
+        std::fs::write(&terms, r#"{"terms": [{"text": "Jane Doe", "type": "person"}]}"#).unwrap();
+        let out = dir.with_extension("out");
+        let report =
+            anonymize(&dir, &out, &Options { dpi: 150, terms_file: Some(terms), ..Options::default() }).await.unwrap();
+        assert_eq!(
+            (report.docs[0].route.as_deref(), report.docs[0].verified),
+            (Some("text"), Some(true)),
+            "{report:?}"
+        );
+        let copy = std::fs::read(out.join("doc-0001.pdf")).unwrap();
+        for gone in [&b"Jane Q Doe"[..], b"jane.doe@example.org", b"123-45-6789", b"Exif"] {
+            assert!(!copy.windows(gone.len()).any(|w| w == gone), "{} in the copy", String::from_utf8_lossy(gone));
+        }
+        assert!(copy.windows(4).any(|w| w == b"JFIF"), "the image itself stays");
+        assert_no_leak(&report, &out, &["Jane", "Doe", "123-45-6789"]).await;
     }
 
     #[test]

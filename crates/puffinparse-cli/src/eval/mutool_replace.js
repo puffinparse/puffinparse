@@ -121,6 +121,62 @@ for (var p = 0; p < doc.countPages(); p++) {
   pageObj.put("Contents", arr);
 }
 
+// JPEG images are kept byte for byte, and so would be their EXIF, XMP, IPTC / Photoshop and comment
+// segments (an author, a copyright line, a caption): every segment but JFIF (APP0), ICC (APP2) and
+// Adobe (APP14), which the decoder needs, is removed; the image data stays as it is. (JPEG 2000
+// images and JPEGs behind another filter go through the scan route instead.)
+function isDropped(m) {
+  return m == 0xe1 || (m >= 0xe3 && m <= 0xed) || m == 0xef || m == 0xfe;
+}
+function stripJpeg(b) {
+  var n = b.getLength();
+  if (n < 4 || b.readByte(0) != 0xff || b.readByte(1) != 0xd8) return null;
+  var out = new Buffer();
+  out.writeByte(0xff);
+  out.writeByte(0xd8);
+  var i = 2, changed = false;
+  while (i < n) {
+    if (b.readByte(i) != 0xff) {
+      // Entropy-coded data after a scan header: copy it up to the next marker.
+      var j = i;
+      while (j < n) {
+        if (b.readByte(j) == 0xff && j + 1 < n) {
+          var nx = b.readByte(j + 1);
+          if (nx != 0 && !(nx >= 0xd0 && nx <= 0xd7)) break;
+        }
+        j++;
+      }
+      out.writeBuffer(b.slice(i, j));
+      i = j;
+      continue;
+    }
+    if (i + 1 >= n) { out.writeByte(0xff); break; }
+    var m = b.readByte(i + 1);
+    if (m == 0xff) { out.writeByte(0xff); i++; continue; }
+    if (m == 0xd9) { out.writeBuffer(b.slice(i, n)); break; }
+    if (m == 0x00 || m == 0x01 || (m >= 0xd0 && m <= 0xd7)) { out.writeByte(0xff); out.writeByte(m); i += 2; continue; }
+    if (i + 4 > n) { out.writeBuffer(b.slice(i, n)); break; }
+    var len = (b.readByte(i + 2) << 8) | b.readByte(i + 3);
+    var end = Math.min(n, i + 2 + len);
+    if (isDropped(m)) changed = true;
+    else out.writeBuffer(b.slice(i, end));
+    i = end;
+  }
+  return changed ? out : null;
+}
+function onlyFilter(obj, name) {
+  var f = obj.get("Filter");
+  if (!f || f.isNull()) return false;
+  if (f.isArray()) return f.length == 1 && f.get(0).toString() == name;
+  return f.toString() == name;
+}
+for (var k = 1; k < doc.countObjects(); k++) {
+  var so = doc.newIndirect(k, 0);
+  if (!so.isStream() || !onlyFilter(so, "/DCTDecode")) continue;
+  var stripped = stripJpeg(so.readRawStream());
+  if (stripped) so.writeRawStream(stripped);
+}
+
 // Nothing but the pages: no document metadata, outlines, attachments, scripts, forms, tags.
 var trailer = doc.getTrailer();
 drop(trailer, ["Info"]);

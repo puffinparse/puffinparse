@@ -677,6 +677,9 @@ fn tally(planned: &[Planned]) -> (BTreeMap<String, usize>, Mapping) {
 struct Inspection {
     #[serde(default)]
     ocg: bool,
+    /// JPEG 2000 images, and JPEGs behind another filter: their metadata cannot be removed.
+    #[serde(default)]
+    odd_images: usize,
     pages: Vec<PageInspection>,
 }
 
@@ -735,6 +738,8 @@ async fn scan_reason(
         Some("the PDF could not be inspected")
     } else if info.ocg {
         Some("optional layers")
+    } else if info.odd_images > 0 {
+        Some("an image whose metadata cannot be removed")
     } else if info.pages.iter().any(|p| p.rotate.rem_euclid(360) != 0) {
         Some("a turned page")
     } else if info.pages.iter().any(|p| p.invisible > 0) {

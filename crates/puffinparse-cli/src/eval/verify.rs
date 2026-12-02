@@ -400,6 +400,10 @@ pub fn pdf_text(data: &[u8]) -> String {
         if meta {
             out.push_str(&decode(body));
             out.push('\n');
+        } else if dict.contains("/DCTDecode") {
+            jpeg_text(body, &mut out);
+        } else if dict.contains("/JPXDecode") {
+            jpx_text(body, &mut out);
         } else if body.is_empty() || printable * 10 >= body.len() * 9 {
             // Text-like (content streams): its strings only, never its operators.
             strings(body, &mut out);
@@ -412,11 +416,111 @@ pub fn pdf_text(data: &[u8]) -> String {
     out
 }
 
-/// The copy's strings and metadata, decompressed by `mutool clean -d`.
+/// Text a metadata segment or box may hold: as PDFDocEncoding / UTF-8, and as UTF-16 in both
+/// byte orders (EXIF's Windows tags are UTF-16).
+fn segment_text(payload: &[u8], out: &mut String) {
+    out.push_str(&decode(payload));
+    out.push('\n');
+    for be in [false, true] {
+        let units: Vec<u16> = payload
+            .chunks(2)
+            .map(|c| {
+                let (a, b) = (c[0], *c.get(1).unwrap_or(&0));
+                if be {
+                    u16::from_be_bytes([a, b])
+                } else {
+                    u16::from_le_bytes([a, b])
+                }
+            })
+            .collect();
+        out.push_str(&String::from_utf16_lossy(&units));
+        out.push('\n');
+    }
+}
+
+/// The text of a JPEG's metadata segments the edit removes (EXIF and XMP in APP1, APP3 to APP13
+/// with IPTC and Photoshop data, APP15, comments), wherever they stand, between scans included.
+pub fn jpeg_text(data: &[u8], out: &mut String) {
+    if !data.starts_with(&[0xff, 0xd8]) {
+        return;
+    }
+    let mut i = 2;
+    while i + 1 < data.len() {
+        if data[i] != 0xff {
+            i += 1;
+            continue;
+        }
+        let m = data[i + 1];
+        if m == 0xff || m == 0x00 || m == 0x01 || (0xd0..=0xd7).contains(&m) {
+            i += if m == 0xff { 1 } else { 2 };
+            continue;
+        }
+        if m == 0xd9 || i + 4 > data.len() {
+            break;
+        }
+        let len = u16::from_be_bytes([data[i + 2], data[i + 3]]) as usize;
+        let end = (i + 2 + len).min(data.len());
+        if m == 0xe1 || (0xe3..=0xed).contains(&m) || m == 0xef || m == 0xfe {
+            segment_text(&data[(i + 4).min(end)..end], out);
+        }
+        i = end;
+    }
+}
+
+/// The text of a JPEG 2000 image's XML and UUID boxes and its codestream comments.
+pub fn jpx_text(data: &[u8], out: &mut String) {
+    let codestream = |cs: &[u8], out: &mut String| {
+        // Main header markers up to the first tile: COM (0xff64) holds text.
+        let mut i = 2;
+        while cs.starts_with(&[0xff, 0x4f]) && i + 4 <= cs.len() && cs[i] == 0xff && cs[i + 1] != 0x90 {
+            let len = u16::from_be_bytes([cs[i + 2], cs[i + 3]]) as usize;
+            let end = (i + 2 + len).min(cs.len());
+            if cs[i + 1] == 0x64 {
+                segment_text(&cs[(i + 6).min(end)..end], out);
+            }
+            i = end;
+        }
+    };
+    if data.starts_with(&[0xff, 0x4f]) {
+        codestream(data, out);
+        return;
+    }
+    let mut i = 0;
+    while i + 8 <= data.len() {
+        let mut len = u32::from_be_bytes([data[i], data[i + 1], data[i + 2], data[i + 3]]) as usize;
+        let kind = &data[i + 4..i + 8];
+        let mut head = 8;
+        if len == 1 && i + 16 <= data.len() {
+            len = u64::from_be_bytes(data[i + 8..i + 16].try_into().unwrap_or([0; 8])) as usize;
+            head = 16;
+        } else if len == 0 {
+            len = data.len() - i;
+        }
+        if len < head {
+            break;
+        }
+        let end = (i + len).min(data.len());
+        let body = &data[i + head..end];
+        match kind {
+            b"xml " | b"uuid" => segment_text(body, out),
+            b"jp2c" => codestream(body, out),
+            _ => {}
+        }
+        i = end;
+    }
+}
+
+/// The copy's strings and metadata, decompressed by `mutool clean -d` (images left as they are,
+/// so their own metadata segments can be read).
 async fn metadata(copy: &Path, scratch: &Path) -> Result<String, String> {
     let dump = scratch.join("verify-dump.pdf");
     let cmd = stext::mutool_cmd();
-    run(&cmd, &["clean".as_ref(), "-d".as_ref(), copy.as_os_str(), dump.as_os_str()], stext::MUTOOL_HINT).await?;
+    run(
+        &cmd,
+        &["clean".as_ref(), "-d".as_ref(), "-i".as_ref(), copy.as_os_str(), dump.as_os_str()],
+        stext::MUTOOL_HINT,
+    )
+    .await?;
     let data = std::fs::read(&dump).map_err(|e| e.to_string())?;
     let _ = std::fs::remove_file(&dump);
     Ok(pdf_text(&data))
@@ -581,6 +685,25 @@ mod tests {
         assert!(found_("BLUE HERON fund", &p), "two adjacent words of a firm");
         assert!(!found_("a blue sky over Heron Lake", &p), "one common word alone is not the firm");
         assert!(!found_("call 575 555 0123", &p));
+    }
+
+    /// A JPEG's EXIF, comments (and a JPEG 2000 image's XML box) are read by the metadata
+    /// channel, so a copy still carrying them fails.
+    #[test]
+    fn image_metadata_is_read() {
+        let jpeg = crate::eval::anonymize::tests::jpeg_with_metadata(&[0xff, 0xd8, 0xff, 0xda, 0, 2, 1, 2, 0xff, 0xd9]);
+        let mut pdf = b"1 0 obj\n<< /Subtype /Image /Filter /DCTDecode /Length 9 >>\nstream\n".to_vec();
+        pdf.extend_from_slice(&jpeg);
+        pdf.extend_from_slice(b"\nendstream\nendobj\n");
+        let text = pdf_text(&pdf);
+        let kinds: Vec<String> = ["email", "ssn"].iter().map(|k| k.to_string()).collect();
+        assert!(found_(&text, &probes(&[], &[t("Jane Doe", "person")])), "{text}");
+        assert!(unreplaced_(&text, &kinds, &[], &[]), "{text}");
+        let mut jp2 = 23u32.to_be_bytes().to_vec();
+        jp2.extend_from_slice(b"xml <a>Jane Doe</a>");
+        let mut out = String::new();
+        jpx_text(&jp2, &mut out);
+        assert!(out.contains("Jane Doe"), "{out}");
     }
 
     #[test]
