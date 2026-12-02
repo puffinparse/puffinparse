@@ -15,9 +15,9 @@ Python package `puffinparse` share a single version. Entries before the rename s
   deployments of different models no longer prices them all as the one `AZURE_OPENAI_MODEL`.
   `AZURE_OPENAI_MODEL` also accepts `deployment=model` pairs (`Sol-Prod=gpt-6.1-sol,gpt-6-luna`; a
   bare entry is the default for the rest), and a deployment named after an OpenAI model
-  (`gpt-6.1-sol`) is priced as that model with nothing set. An explicit `base_model` or
-  `AZURE_OPENAI_MODEL` still wins, and a single model keeps its meaning. A malformed value is an
-  `input` error. See the amendment to ADR-29.
+  (`gpt-6.1-sol`) is priced as that model, ahead of a bare default. An explicit `base_model` or a
+  `deployment=model` entry still wins. A malformed value is an `input` error. See the amendment to
+  ADR-29.
 
 ## [0.2.0] - 2026-12-02
 

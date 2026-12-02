@@ -52,14 +52,14 @@ or to be able to read it off the name. The base model is the first of:
 2. The deployment's own entry in `AZURE_OPENAI_MODEL`, which takes comma-separated
    `deployment=model` pairs: `AZURE_OPENAI_MODEL=Sol-Prod=gpt-6.1-sol,Terra-Eu=gpt-6.1-terra`.
    Deployment names keep their case, as in the model string.
-3. The bare model in `AZURE_OPENAI_MODEL`: `AZURE_OPENAI_MODEL=gpt-5.6-luna` prices every
-   deployment as that model, and a bare entry in a map
-   (`Sol-Prod=gpt-6.1-sol,gpt-6-luna`) does the same for the deployments without one of their own.
-   At most one bare entry.
-4. The deployment name itself, lowercased, when it is an OpenAI model id in the table below: a
-   deployment named `gpt-6.1-sol` (or `GPT-6.1-Sol`) is priced as `gpt-6.1-sol` with nothing set.
+3. The deployment name itself, lowercased, when it is an OpenAI model id in the table below: a
+   deployment named `gpt-6.1-sol` (or `GPT-6.1-Sol`) is priced as `gpt-6.1-sol`, even when a bare
+   default (4) is set.
+4. The bare model in `AZURE_OPENAI_MODEL`: `AZURE_OPENAI_MODEL=gpt-5.6-luna` prices every other
+   deployment as that model, and a bare entry in a map (`Sol-Prod=gpt-6.1-sol,gpt-6-luna`) does
+   the same. At most one bare entry.
 
-The environment variable (2 and 3) and the name (4) price both the per-page estimate
+The environment variable (2 and 4) and the name (3) price both the per-page estimate
 (`estimate_cost`, `eval run` budgets) and the exact call cost, so an `eval run` comparing three
 deployments prices each at its own model. A malformed `AZURE_OPENAI_MODEL` (two bare entries, an
 empty model, an invalid deployment name, a deployment listed twice) is an `input` error on every

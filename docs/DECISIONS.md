@@ -570,10 +570,11 @@ different models, and `eval run` has no per-model `provider_options` to set `bas
 Rather than add a per-model option surface to `eval run` and the MCP `run_eval` tool, the base
 model is resolved per deployment, first match wins: `provider_options.base_model`; the
 deployment's entry in `AZURE_OPENAI_MODEL`, which now also takes comma-separated
-`deployment=model` pairs (case-sensitive names); the bare model in that variable (today's form, or
-the one bare entry of a map); and finally the deployment name itself, lowercased, when it is a
-model id in the openai price table. Explicit settings beat the name, so every value that worked
-before means the same. Estimates and per-call costs use the same resolution. A malformed value is
+`deployment=model` pairs (case-sensitive names); the deployment name itself, lowercased, when it is
+a model id in the openai price table; and finally the bare model in that variable (today's form, or
+the one bare entry of a map). The name ranks above the bare default because it is specific to one
+deployment while the default covers all of them; a deployment named after a model it does not run
+needs its own `deployment=model` entry. Estimates and per-call costs use the same resolution. A malformed value is
 an `input` error on a call and when `eval run` plans, never a silent "unpriced".
 
 ## ADR-30: Anonymization replaces personal data with consistent fakes and keeps the text layer

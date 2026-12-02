@@ -152,10 +152,11 @@ fn env_base_model() -> Option<String> {
 ///
 /// 1. `provider_options.base_model` (one call);
 /// 2. the deployment's own entry in `AZURE_OPENAI_MODEL` (`Sol-Prod=gpt-6.1-sol,...`);
-/// 3. the bare model in `AZURE_OPENAI_MODEL` (`gpt-6-luna`, or a bare entry of a map), for every
-///    deployment without an entry;
-/// 4. the deployment name itself, lowercased, when it is a model in the openai price table (a
-///    deployment literally named `gpt-6.1-sol`).
+/// 3. the deployment name itself, lowercased, when it is a model in the openai price table (a
+///    deployment literally named `gpt-6.1-sol`): what the deployment is called is more specific
+///    than a default for all of them;
+/// 4. the bare model in `AZURE_OPENAI_MODEL` (`gpt-6-luna`, or a bare entry of a map), for every
+///    other deployment.
 ///
 /// `None` when nothing applies. A malformed `AZURE_OPENAI_MODEL` is an `input` error, checked even
 /// when the option is given so a broken setting is noticed on the first call.
@@ -163,8 +164,9 @@ fn resolve_base_model(option: Option<&str>, env: Option<&str>, deployment: &str)
     let env = env.map(parse_env_models).transpose()?.unwrap_or_default();
     Ok(option
         .and_then(clean_base_model)
-        .or_else(|| env.for_deployment(deployment))
-        .or_else(|| inferred_base_model(deployment)))
+        .or_else(|| env.by_deployment.get(deployment).cloned())
+        .or_else(|| inferred_base_model(deployment))
+        .or_else(|| env.default.clone()))
 }
 
 /// `AZURE_OPENAI_MODEL`, parsed: a default for every deployment and per-deployment entries.
@@ -176,6 +178,7 @@ struct EnvModels {
 }
 
 impl EnvModels {
+    #[cfg(test)]
     fn for_deployment(&self, deployment: &str) -> Option<String> {
         self.by_deployment.get(deployment).or(self.default.as_ref()).cloned()
     }
@@ -409,11 +412,12 @@ mod tests {
         // 2. The deployment's map entry wins over the bare default and the name.
         assert_eq!(r(None, env, "Sol-Prod").as_deref(), Some("gpt-6.1-sol"));
         assert_eq!(r(None, Some("gpt-6.2-sol=gpt-6-luna"), "gpt-6.2-sol").as_deref(), Some("gpt-6-luna"));
-        // 3. The bare default wins over the name, as AZURE_OPENAI_MODEL always has.
-        assert_eq!(r(None, env, "gpt-6.2-sol").as_deref(), Some("gpt-6-luna"));
-        assert_eq!(r(None, Some("gpt-6-luna"), "Other").as_deref(), Some("gpt-6-luna"));
-        // 4. The name, when nothing else applies.
+        // 3. A deployment named after a model is priced as that model, even with a bare default.
+        assert_eq!(r(None, env, "gpt-6.2-sol").as_deref(), Some("gpt-6.2-sol"));
         assert_eq!(r(None, Some("Sol-Prod=gpt-6.1-sol"), "gpt-6.2-sol").as_deref(), Some("gpt-6.2-sol"));
+        // 4. The bare default covers every other deployment.
+        assert_eq!(r(None, Some("gpt-6-luna"), "Other").as_deref(), Some("gpt-6-luna"));
+        assert_eq!(r(None, env, "Prod-Luna").as_deref(), Some("gpt-6-luna"));
         assert_eq!(r(None, None, "Prod-Luna"), None);
     }
 
