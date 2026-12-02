@@ -195,6 +195,17 @@ fn is_phone(s: &str) -> bool {
     }
 }
 
+/// How card numbers are grouped: all in one, in fours (the last group shorter), or 4-6-5 / 4-6-4
+/// (American Express, Diners). Two account numbers or dates side by side are not a card.
+fn card_groups(groups: &[usize]) -> bool {
+    match groups {
+        [_] => true,
+        [4, 6, 5] | [4, 6, 4] => true,
+        [init @ .., last] => init.iter().all(|g| *g == 4) && (1..=4).contains(last),
+        [] => false,
+    }
+}
+
 /// Phone numbers join at most this many words ("+1 (415) 555 0134").
 const PHONE_WORDS: usize = 4;
 
@@ -360,9 +371,54 @@ pub fn detect_typed(words: &[PageWord], kinds: &[String], terms: &[(String, Stri
 
 /// Like [`detect_typed`], with [`Term`]s (some of them matched only when capitalised).
 pub fn detect_terms(words: &[PageWord], kinds: &[String], terms: &[Term]) -> Vec<(usize, String)> {
+    detect_all(words, kinds, terms).0.into_iter().collect()
+}
+
+/// The values the detectors find, each as the run of words one match covers ("(415)" "555-2671"
+/// is one phone number; two phone numbers side by side are two), in word order. A word belongs
+/// to the first match that took it (terms first).
+pub fn detect_runs(words: &[PageWord], kinds: &[String], terms: &[Term]) -> Vec<(Vec<usize>, String)> {
+    let (hits, runs) = detect_all(words, kinds, terms);
+    // Word to the run (index into `out`) that took it.
+    let mut owner: BTreeMap<usize, usize> = BTreeMap::new();
+    let mut out: Vec<(Vec<usize>, String)> = Vec::new();
+    for (range, kind) in runs {
+        let mine: Vec<usize> = range.clone().filter(|i| hits.get(i) == Some(&kind)).collect();
+        // A match overlapping an earlier one of the same kind extends it (a longer IBAN, a card
+        // found again from another start word).
+        let joined = mine.iter().filter_map(|i| owner.get(i)).copied().find(|&r| out[r].1 == kind);
+        let new: Vec<usize> = mine.into_iter().filter(|i| !owner.contains_key(i)).collect();
+        let r = match joined {
+            Some(r) => r,
+            None if !new.is_empty() => {
+                out.push((Vec::new(), kind));
+                out.len() - 1
+            }
+            None => continue,
+        };
+        for i in new {
+            owner.insert(i, r);
+            out[r].0.push(i);
+        }
+        out[r].0.sort_unstable();
+    }
+    out.retain(|(r, _)| !r.is_empty());
+    out.sort_by_key(|(r, _)| r[0]);
+    out
+}
+
+/// Words hit (with the kind that took each) and every match as a range of words.
+#[allow(clippy::type_complexity)]
+fn detect_all(
+    words: &[PageWord],
+    kinds: &[String],
+    terms: &[Term],
+) -> (BTreeMap<usize, String>, Vec<(std::ops::Range<usize>, String)>) {
     let on = |k: &str| kinds.iter().any(|x| x == k);
     let mut hits: BTreeMap<usize, String> = BTreeMap::new();
+    let runs = std::cell::RefCell::new(Vec::new());
     let mark = |range: std::ops::Range<usize>, kind: &str, hits: &mut BTreeMap<usize, String>| {
+        runs.borrow_mut().push((range.clone(), kind.to_string()));
         for i in range {
             hits.entry(i).or_insert_with(|| kind.to_string());
         }
@@ -413,21 +469,43 @@ pub fn detect_terms(words: &[PageWord], kinds: &[String], terms: &[Term]) -> Vec
         }
     }
     // Account numbers: a number shaped like one, right after a cue word ("Account", "Acct",
-    // "A/C"), with at most a "No." / "#" / "Number" between them.
+    // "A/C"), with at most a "No." / "#" / "Number" between them; one word, or up to four groups
+    // of digits ("Account 1234 5678").
     if on("account") {
         for (i, w) in words.iter().enumerate() {
-            if hits.contains_key(&i) || !is_account_number(&w.text) || is_ssn(&w.text) || i == 0 {
-                continue;
-            }
-            if words[i - 1].text.chars().all(is_currency) {
+            if hits.contains_key(&i) || i == 0 || words[i - 1].text.chars().all(is_currency) {
                 continue;
             }
             let mut j = i - 1;
             if cue_word(&words[j].text, ACCOUNT_FILLERS) && j > 0 {
                 j -= 1;
             }
-            if cue_word(&words[j].text, ACCOUNT_CUES) {
+            if !cue_word(&words[j].text, ACCOUNT_CUES) {
+                continue;
+            }
+            if is_account_number(&w.text) && !is_ssn(&w.text) {
                 mark(i..i + 1, "account", &mut hits);
+                continue;
+            }
+            let group = |t: &str| {
+                let t = trim_punct(t);
+                (2..=6).contains(&t.chars().count())
+                    && t.chars().all(|c| c.is_ascii_digit() || matches!(c, 'X' | 'x' | '*' | '#'))
+            };
+            let mut end = i;
+            let mut joined = String::new();
+            while end < words.len()
+                && end - i < 4
+                && group(&words[end].text)
+                && (end == i
+                    || (words[end].line == words[end - 1].line && !words[end - 1].text.ends_with([',', ';', ':'])))
+            {
+                joined.push(' ');
+                joined.push_str(trim_punct(&words[end].text));
+                end += 1;
+            }
+            if end > i + 1 && is_account_number(joined.trim()) {
+                mark(i..end, "account", &mut hits);
             }
         }
     }
@@ -457,12 +535,15 @@ pub fn detect_terms(words: &[PageWord], kinds: &[String], terms: &[Term]) -> Vec
         for start in 0..words.len() {
             let mut joined = String::new();
             let mut end = None;
+            let mut groups: Vec<usize> = Vec::new();
             for (j, w) in words.iter().enumerate().skip(start).take(6) {
-                if !numberish(w) || (j > start && !continues(j)) {
+                let t = trim_punct(&w.text);
+                if !numberish(w) || is_amount(t) || (j > start && !continues(j)) {
                     break;
                 }
-                joined.push_str(trim_punct(&w.text));
-                if (13..=19).contains(&digits(&joined)) && luhn(&joined) {
+                joined.push_str(t);
+                groups.extend(t.split(['-', ' ']).filter(|g| !g.is_empty()).map(|g| g.chars().count()));
+                if (13..=19).contains(&digits(&joined)) && luhn(&joined) && card_groups(&groups) {
                     end = Some(j + 1);
                 }
             }
@@ -510,7 +591,7 @@ pub fn detect_terms(words: &[PageWord], kinds: &[String], terms: &[Term]) -> Vec
             }
         }
     }
-    hits.into_iter().collect()
+    (hits, runs.into_inner())
 }
 
 // ---- images and PDF ------------------------------------------------------------------------------
@@ -1303,6 +1384,26 @@ mod tests {
         for text in ["415-555.2671", "415 555 267", "+12 3456", "41 55 55 26 71"] {
             assert_eq!(phones(text), Vec::<String>::new(), "{text}");
         }
+    }
+
+    /// Two dates or account numbers side by side are not a card number; an account number in
+    /// groups after its cue word is one account number.
+    #[test]
+    fn cards_need_card_grouping_and_accounts_may_be_grouped() {
+        let found = |text: &str, k: &str| -> Vec<String> {
+            let words: Vec<PageWord> = text.split_whitespace().map(w).collect();
+            hit_texts(&words, &[k], &[]).into_iter().map(|(t, _)| t).collect()
+        };
+        // 20250115 20250220 passes the Luhn check, but cards are not printed in groups of eight.
+        assert!(luhn("2025011520250220"));
+        assert!(found("Settlement 20250115 20250220", "card").is_empty());
+        assert_eq!(found("Card 4242-4242-4242-4242", "card"), ["4242-4242-4242-4242"]);
+        assert_eq!(found("Amex 3782 822463 10005", "card"), ["3782", "822463", "10005"]);
+        assert_eq!(found("Card 4242424242424242", "card"), ["4242424242424242"]);
+        assert_eq!(found("Account 1234 5678 balance", "account"), ["1234", "5678"]);
+        assert_eq!(found("Acct # XXXX XXXX 4821", "account"), ["XXXX", "XXXX", "4821"]);
+        assert!(found("Account 12 34", "account").is_empty(), "too few digits");
+        assert!(found("Account total 1,234.56 789.00", "account").is_empty());
     }
 
     #[test]
