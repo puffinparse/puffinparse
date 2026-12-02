@@ -1290,7 +1290,14 @@ fn load_mapping(out: &Path) -> Vec<(String, String, String, String)> {
 /// A hash of everything a document's copy depends on: the source file, its terms, the kinds, the
 /// mode, the resolution, the roster (all of it: a new entry may occur in any channel, OCR
 /// included) and this tool's version. An update keeps a copy whose hash is unchanged.
-fn doc_hash(source: &[u8], terms: &[(String, String)], kinds: &[String], opts: &Options, roster: &[u8]) -> String {
+fn doc_hash(
+    source: &[u8],
+    terms: &[(String, String)],
+    kinds: &[String],
+    opts: &Options,
+    roster: &[u8],
+    tool: &str,
+) -> String {
     use sha2::{Digest, Sha256};
     let mut terms = terms.to_vec();
     terms.sort();
@@ -1299,6 +1306,7 @@ fn doc_hash(source: &[u8], terms: &[(String, String)], kinds: &[String], opts: &
     let mut h = Sha256::new();
     let settings = serde_json::json!({
         "version": env!("CARGO_PKG_VERSION"),
+        "tool": tool,
         "mode": opts.mode,
         "dpi": opts.dpi.clamp(72, 400),
         "kinds": kinds,
@@ -1309,6 +1317,53 @@ fn doc_hash(source: &[u8], terms: &[(String, String)], kinds: &[String], opts: &
     h.update([0]);
     h.update(source);
     hex(&h.finalize())
+}
+
+/// A hash of the running program itself, so a copy made by other detection or replacement code
+/// (a new build, not only a new version number) is never kept by an update. Read once per run.
+fn tool_digest() -> &'static str {
+    use sha2::{Digest, Sha256};
+    static DIGEST: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    DIGEST.get_or_init(|| {
+        std::env::current_exe()
+            .and_then(std::fs::read)
+            .map(|b| hex(&Sha256::digest(&b)))
+            // Unreadable: a value no earlier run recorded, so nothing is kept.
+            .unwrap_or_else(|_| uuid::Uuid::new_v4().to_string())
+    })
+}
+
+/// Real values and real name words of a run (terms, roster entries, values replaced).
+#[derive(Default)]
+struct Reals {
+    values: std::collections::HashSet<String>,
+    words: std::collections::HashSet<String>,
+}
+
+impl Reals {
+    fn add(&mut self, kind: &str, real: &str) {
+        let c = verify::compact(real);
+        if c.chars().count() >= 2 {
+            self.values.insert(c);
+        }
+        if fake::is_name_like(kind, real) || matches!(kind, "address" | "term") {
+            for w in real.split(|c: char| !c.is_alphanumeric()) {
+                if w.chars().count() >= 2 && w.chars().any(char::is_alphabetic) && !fake::is_kept_word(w) {
+                    self.words.insert(w.to_lowercase());
+                }
+            }
+        }
+    }
+
+    /// Whether any of a copy's fakes (kind, fake) is a real value of the run or, for a name, holds
+    /// a real name word: such a copy must be made again.
+    fn taint(&self, fakes: &[(String, String)]) -> bool {
+        fakes.iter().any(|(kind, f)| {
+            self.values.contains(&verify::compact(f))
+                || ((fake::is_name_like(kind, f) || matches!(kind.as_str(), "address" | "term"))
+                    && f.split(|c: char| !c.is_alphanumeric()).any(|w| self.words.contains(&w.to_lowercase())))
+        })
+    }
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -1597,6 +1652,19 @@ pub async fn anonymize(dataset_path: &Path, out: &Path, opts: &Options) -> Resul
         Some(p) => std::fs::read(p).map_err(|e| format!("cannot read {}: {e}", p.display()))?,
         None => Vec::new(),
     };
+    // Every real value and name word known before any document is done: an unchanged copy whose
+    // fakes now collide with one of them is made again.
+    let mut known_reals = Reals::default();
+    if opts.update {
+        for d in &ds.docs {
+            for (t, k) in doc_terms(&d.id).iter().chain(roster.as_ref().map(|r| r.for_doc(&d.id)).iter().flatten()) {
+                known_reals.add(k, t);
+            }
+        }
+        for (_, k, real, _) in &earlier_rows {
+            known_reals.add(k, real);
+        }
+    }
     let jobs: Vec<_> = ds
         .docs
         .iter()
@@ -1607,7 +1675,7 @@ pub async fn anonymize(dataset_path: &Path, out: &Path, opts: &Options) -> Resul
             let dest = out_root.join(&name);
             let terms = doc_terms(&doc.id);
             let (kinds, faker, root, roster) = (&kinds, &faker, &ds.root, &roster);
-            let (done, earlier_rows, roster_bytes) = (&done, &earlier_rows, &roster_bytes);
+            let (done, earlier_rows, roster_bytes, known_reals) = (&done, &earlier_rows, &roster_bytes, &known_reals);
             async move {
                 let path = root.join(&doc.id);
                 if doc.kind == "pdf" && pdf_needs_password(&path).await {
@@ -1615,14 +1683,15 @@ pub async fn anonymize(dataset_path: &Path, out: &Path, opts: &Options) -> Resul
                     return (i, (id, dest, Err(e), Vec::new(), None));
                 }
                 let hash = match (faker, std::fs::read(&path)) {
-                    (Some(_), Ok(bytes)) => Some(doc_hash(&bytes, &terms, kinds, opts, roster_bytes)),
+                    (Some(_), Ok(bytes)) => Some(doc_hash(&bytes, &terms, kinds, opts, roster_bytes, tool_digest())),
                     _ => None,
                 };
                 // An update keeps a verified copy whose document, terms and settings are unchanged.
                 let answers = PathBuf::from(format!("{}.answers.json", dest.display()));
                 if let Some(d) = done.get(&id).filter(|d| Some(&d.hash) == hash.as_ref()) {
-                    if dest.is_file() && answers.is_file() {
-                        let rows = earlier_rows.iter().filter(|r| r.0 == doc.id).cloned().collect();
+                    let rows: Vec<_> = earlier_rows.iter().filter(|r| r.0 == doc.id).cloned().collect();
+                    let fakes: Vec<(String, String)> = rows.iter().map(|r| (r.1.clone(), r.3.clone())).collect();
+                    if dest.is_file() && answers.is_file() && !known_reals.taint(&fakes) {
                         let report = DocReport {
                             id: id.clone(),
                             output: Some(name.clone()),
@@ -1692,9 +1761,30 @@ pub async fn anonymize(dataset_path: &Path, out: &Path, opts: &Options) -> Resul
     let mut written = std::collections::BTreeSet::new();
     let mut stop = None;
     let mut done_now: BTreeMap<String, Done> = BTreeMap::new();
-    for (i, (id, dest, result, rows, hash)) in results {
+    // Values replaced in the documents done in this run: a copy kept unchanged whose fakes collide
+    // with one of them is not kept (made again by the next update).
+    let mut new_reals = Reals::default();
+    for (_, (_, _, result, rows, _)) in &results {
+        if result.as_ref().is_ok_and(|r| !r.unchanged) {
+            for (_, k, real, _) in rows {
+                new_reals.add(k, real);
+            }
+        }
+    }
+    for (i, (id, dest, mut result, rows, hash)) in results {
         let doc = &ds.docs[i];
-        mapping.extend(rows);
+        if result.as_ref().is_ok_and(|r| r.unchanged) {
+            let fakes: Vec<(String, String)> = rows.iter().map(|r| (r.1.clone(), r.3.clone())).collect();
+            if new_reals.taint(&fakes) {
+                result = Err(DocFailure::from(
+                    "stale: a fake in the earlier copy is now a real value of this run; run again with update"
+                        .to_string(),
+                ));
+            }
+        }
+        if result.is_ok() {
+            mapping.extend(rows);
+        }
         match result {
             Ok(r) => {
                 if let (Some(hash), Some(route), Some(answers)) = (hash, &r.route, r.answers) {
@@ -2431,6 +2521,68 @@ doc.save({}, "");
         }
         for text in ["Jane met the Doe family", "Mary and the Major", "doe, jane", "Jane X Y Z Doe"] {
             assert!(hits(text).is_empty(), "{text}");
+        }
+    }
+
+    /// An update keeps a copy only when the program that made it is the same build, and when
+    /// none of its fakes has since become a real value or name word of the run.
+    #[test]
+    fn an_update_keeps_a_copy_only_from_the_same_build_and_with_clean_fakes() {
+        let opts = Options { dpi: 150, ..Options::default() };
+        let terms = [("Jane Doe".to_string(), "person".to_string())];
+        let kinds = vec!["phone".to_string()];
+        let h = |tool: &str| doc_hash(b"%PDF", &terms, &kinds, &opts, b"", tool);
+        assert_eq!(h("a"), h("a"));
+        assert_ne!(h("a"), h("b"), "another build of the program");
+        assert_eq!(tool_digest(), tool_digest());
+        assert_eq!(tool_digest().len(), 64);
+        let mut reals = Reals::default();
+        reals.add("person", "Alma Orr");
+        reals.add("phone", "(415) 555-2671");
+        let fake = |k: &str, f: &str| vec![(k.to_string(), f.to_string())];
+        assert!(reals.taint(&fake("person", "Alma Hale")), "a fake name word is now a real one");
+        assert!(reals.taint(&fake("phone", "415 555 2671")), "a fake number is now a real one");
+        assert!(!reals.taint(&fake("person", "Ines Hale")));
+        assert!(!reals.taint(&fake("account", "ORR-1234")), "name words only count for names");
+    }
+
+    #[tokio::test]
+    async fn an_update_redoes_a_copy_whose_fake_became_a_real_name() {
+        if !have_engines() {
+            return;
+        }
+        let dir = crate::eval::dataset::tempdir("stale");
+        make_pdf(&dir.join("a.pdf"), &[(LETTER, 0, &line(700, "Statement for Jane Doe"))], None);
+        make_pdf(&dir.join("b.pdf"), &[(LETTER, 0, &line(700, "Letter for Ivan Petrov"))], None);
+        let terms = dir.with_extension("terms.json");
+        let write_terms = |extra: &str| {
+            std::fs::write(
+                &terms,
+                format!(
+                    r#"{{"documents": {{"a.pdf": [{{"text": "Jane Doe", "type": "person"}}],
+                        "b.pdf": [{{"text": "Ivan Petrov", "type": "person"}}{extra}]}}}}"#
+                ),
+            )
+            .unwrap();
+        };
+        write_terms("");
+        let out = dir.with_extension("out");
+        let opts = Options { dpi: 150, terms_file: Some(terms.clone()), ..Options::default() };
+        anonymize(&dir, &out, &opts).await.unwrap();
+        let upd = Options { update: true, ..opts.clone() };
+        let again = anonymize(&dir, &out, &upd).await.unwrap();
+        assert!(again.docs.iter().all(|d| d.unchanged), "{again:?}");
+        // The fake that stands for Jane Doe in a.pdf's copy is now a real name of b.pdf.
+        let mapping: Vec<serde_json::Value> =
+            serde_json::from_str(&std::fs::read_to_string(out.join(replace::STATE_DIR).join("mapping.json")).unwrap())
+                .unwrap();
+        let alias = mapping.iter().find(|m| m["real"] == "Jane Doe").unwrap()["fake"].as_str().unwrap().to_string();
+        write_terms(&format!(r#", {{"text": "{alias}", "type": "person"}}"#));
+        let third = anonymize(&dir, &out, &upd).await.unwrap();
+        assert!(!third.docs[0].unchanged && third.docs[0].verified == Some(true), "{third:?}");
+        let key = std::fs::read_to_string(out.join("doc-0001.pdf.answers.json")).unwrap();
+        for w in alias.split(' ') {
+            assert!(!key.contains(w), "{w} of {alias} is still a fake in {key}");
         }
     }
 
