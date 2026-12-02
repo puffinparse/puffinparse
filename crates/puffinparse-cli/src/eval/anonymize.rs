@@ -132,6 +132,72 @@ fn phoneish(s: &str) -> bool {
     !s.is_empty() && s.chars().all(|c| c.is_ascii_digit() || "+()-./".contains(c)) && digits(s) > 0
 }
 
+/// An amount, never part of a phone number: a thousands comma ("15,234") or a two-digit
+/// decimal part ("789.00", "1,234.56").
+fn is_amount(w: &str) -> bool {
+    let b = w.as_bytes();
+    let d = |i: usize| b.get(i).is_some_and(u8::is_ascii_digit);
+    let thousands = (1..b.len()).any(|i| b[i] == b',' && d(i - 1) && d(i + 1) && d(i + 2) && d(i + 3) && !d(i + 4));
+    let cents = b.len() >= 4 && b[b.len() - 3] == b'.' && d(b.len() - 4) && d(b.len() - 2) && d(b.len() - 1);
+    thousands || cents
+}
+
+/// A word as it may stand in a phone number: punctuation around it removed (brackets and a
+/// leading `+` kept), digits and phone punctuation only, never an amount.
+fn phone_word(w: &str) -> Option<&str> {
+    let t = w
+        .trim_start_matches(|c: char| !c.is_alphanumeric() && c != '+' && c != '(')
+        .trim_end_matches(|c: char| !c.is_alphanumeric() && c != ')');
+    (phoneish(t) && !is_amount(t)).then_some(t)
+}
+
+/// A North American number in one of the shapes phone numbers are written in: `(ddd) ddd-dddd`,
+/// `(ddd)ddd-dddd`, `ddd-ddd-dddd`, `ddd.ddd.dddd`, `ddd ddd dddd`, ten plain digits, any of
+/// them after a country code `1` (`1-800-555-0199`, `1 (800) 555-0199`).
+fn nanp(s: &str) -> bool {
+    let b = s.as_bytes();
+    let dig = |r: &[u8]| r.iter().all(u8::is_ascii_digit);
+    let shaped = |b: &[u8]| {
+        if b.first() == Some(&b'(') {
+            if b.len() < 5 || b[4] != b')' || !dig(&b[1..4]) {
+                return false;
+            }
+            let r = b[5..].strip_prefix(b" ").unwrap_or(&b[5..]);
+            r.len() == 8 && dig(&r[..3]) && matches!(r[3], b'-' | b' ' | b'.') && dig(&r[4..])
+        } else {
+            b.len() == 12
+                && dig(&b[..3])
+                && dig(&b[4..7])
+                && dig(&b[8..])
+                && b[3] == b[7]
+                && matches!(b[3], b'-' | b'.' | b' ')
+        }
+    };
+    if b.len() == 10 && dig(b) {
+        return true;
+    }
+    match b {
+        [b'1', b'-' | b' ' | b'.', rest @ ..] => shaped(rest),
+        _ => shaped(b),
+    }
+}
+
+/// A phone number: a North American one ([`nanp`]), or an international one written with `+`
+/// and 8 to 15 digits (`+44 20 7946 0958`, `+1 (415) 555-0134`).
+fn is_phone(s: &str) -> bool {
+    match s.strip_prefix('+') {
+        Some(rest) => {
+            (8..=15).contains(&digits(rest))
+                && rest.starts_with(|c: char| c.is_ascii_digit() || c == '(')
+                && rest.chars().all(|c| c.is_ascii_digit() || " -.()".contains(c))
+        }
+        None => nanp(s),
+    }
+}
+
+/// Phone numbers join at most this many words ("+1 (415) 555 0134").
+const PHONE_WORDS: usize = 4;
+
 fn luhn(number: &str) -> bool {
     let ds: Vec<u32> = number.chars().filter_map(|c| c.to_digit(10)).collect();
     if ds.len() < 13 {
@@ -406,27 +472,29 @@ pub fn detect_terms(words: &[PageWord], kinds: &[String], terms: &[Term]) -> Vec
             }
         }
     }
+    // Phone numbers: up to four words in a phone shape (see [`is_phone`]); never an amount, so
+    // table columns side by side ("2025 15,234", "1,234.56 789.00") are not read as one.
     let mut i = 0;
-    while i < words.len() {
-        if carded[i] || !numberish(&words[i]) {
-            i += 1;
-            continue;
-        }
-        let mut j = i;
+    while on("phone") && i < words.len() {
         let mut joined = String::new();
-        while j < words.len() && !carded[j] && numberish(&words[j]) && j - i < 6 && (j == i || continues(j)) {
-            joined.push_str(trim_punct(&words[j].text));
-            j += 1;
+        let mut end = None;
+        for j in i..words.len().min(i + PHONE_WORDS) {
+            let Some(t) = phone_word(&words[j].text).filter(|_| !carded[j] && (j == i || continues(j))) else { break };
+            if j > i {
+                joined.push(' ');
+            }
+            joined.push_str(t);
+            if is_phone(&joined) {
+                end = Some(j + 1);
+            }
         }
-        let n = digits(&joined);
-        if on("phone")
-            && (8..=15).contains(&n)
-            && !is_date(&joined)
-            && (j - i > 1 || joined.contains(['+', '(', '-', ' ']) || n >= 10)
-        {
-            mark(i..j, "phone", &mut hits);
+        match end {
+            Some(end) => {
+                mark(i..end, "phone", &mut hits);
+                i = end;
+            }
+            None => i += 1,
         }
-        i = j.max(i + 1);
     }
     if on("iban") {
         for start in 0..words.len() {
@@ -1192,6 +1260,49 @@ mod tests {
             assert!(cards >= 4, "{text}: {hits:?}");
         }
         assert!(is_id("INV-2026-00042") && !is_id("2026-00042") && !is_id("hello"));
+    }
+
+    /// Table columns side by side are not phone numbers; numbers written in a phone shape are.
+    #[test]
+    fn phone_numbers_need_a_phone_shape() {
+        let phones = |text: &str| -> Vec<String> {
+            let words: Vec<PageWord> = text.split_whitespace().map(w).collect();
+            hit_texts(&words, &["phone"], &[]).into_iter().map(|(t, _)| t).collect()
+        };
+        for amounts in [
+            "2025 15,234 1,234.56 789.00 12,345.67",
+            "Dividends 2025 15234 2026 1100 Fees 12.50 8.00",
+            "Totals 152,340 98,765 43,210 1,111 222.22",
+            "Lot ids 2201 3345 9987 1203 Settlement 20250115 20250220",
+            "4155 5526 71",
+            "12345678 and 1234 5678",
+            "123-45-6789 and 2026-10-12",
+            "415 555 2671.00",
+            "(415) 555-2671,00",
+        ] {
+            assert_eq!(phones(amounts), Vec::<String>::new(), "{amounts}");
+        }
+        for (text, want) in [
+            ("Call (415) 555-2671 today", vec!["(415)", "555-2671"]),
+            ("Call (415)555-2671.", vec!["(415)555-2671."]),
+            ("Call 415-555-2671", vec!["415-555-2671"]),
+            ("Call 415.555.2671", vec!["415.555.2671"]),
+            ("Call 415 555 2671 now", vec!["415", "555", "2671"]),
+            ("Ref 4155552671", vec!["4155552671"]),
+            ("Toll free 1-800-555-0199", vec!["1-800-555-0199"]),
+            ("Toll free 1 (800) 555-0199", vec!["1", "(800)", "555-0199"]),
+            ("Call +1 (415) 555-0134.", vec!["+1", "(415)", "555-0134."]),
+            ("London +44 20 7946 0958", vec!["+44", "20", "7946", "0958"]),
+            ("Paris +33123456789", vec!["+33123456789"]),
+            // A row number before a phone number is not part of it.
+            ("12 415 555 2671", vec!["415", "555", "2671"]),
+        ] {
+            assert_eq!(phones(text), want, "{text}");
+        }
+        // Mixed separators, too few or too many digits, and five words are not phone numbers.
+        for text in ["415-555.2671", "415 555 267", "+12 3456", "41 55 55 26 71"] {
+            assert_eq!(phones(text), Vec::<String>::new(), "{text}");
+        }
     }
 
     #[test]
