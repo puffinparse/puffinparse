@@ -106,7 +106,9 @@ jobs:
           manylinux: "2_28"
           args: --release --out dist
           sccache: "true"
-          before-script-linux: python3 scripts/stage_cli_for_wheel.py --target ${{ matrix.target }}-unknown-linux-gnu
+          # RUSTC_WRAPPER=sccache is passed into the container before sccache is installed there, so
+          # the CLI build that runs first must not use it.
+          before-script-linux: env -u RUSTC_WRAPPER python3 scripts/stage_cli_for_wheel.py --target ${{ matrix.target }}-unknown-linux-gnu
 
       - name: Wheel carries the licence files and the CLI
         shell: bash
