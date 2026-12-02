@@ -17,6 +17,8 @@ Python package `puffinparse` share a single version. Entries before the rename s
 - CI runs `cargo-deny`, GitHub dependency review and `zizmor` on every pull request, and installs
   packages through Socket Firewall Free. Release builds no longer use shared build caches, and
   checkouts no longer keep the GitHub token. See ADR-32 and `SECURITY.md`.
+- The release workflow uses `pypa/gh-action-pypi-publish` 1.14.3 (GHSA-5xjx-3w67-w9x9), and
+  Dependabot waits seven days after a release before proposing an update.
 
 ### Fixed
 

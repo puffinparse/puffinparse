@@ -9,6 +9,9 @@ updates:
       day: monday
       time: "06:00"
     open-pull-requests-limit: 5
+    # Let a new release age a week before proposing it (reduces exposure to compromised releases).
+    cooldown:
+      default-days: 7
     labels:
       - dependencies
       - rust
@@ -28,6 +31,9 @@ updates:
       day: monday
       time: "06:00"
     open-pull-requests-limit: 5
+    # Let a new release age a week before proposing it (reduces exposure to compromised releases).
+    cooldown:
+      default-days: 7
     labels:
       - dependencies
       - python
@@ -47,6 +53,9 @@ updates:
       day: monday
       time: "06:00"
     open-pull-requests-limit: 5
+    # Let a new release age a week before proposing it (reduces exposure to compromised releases).
+    cooldown:
+      default-days: 7
     labels:
       - dependencies
       - ci
@@ -66,6 +75,9 @@ updates:
       day: monday
       time: "06:00"
     open-pull-requests-limit: 5
+    # Let a new release age a week before proposing it (reduces exposure to compromised releases).
+    cooldown:
+      default-days: 7
     labels:
       - dependencies
       - javascript
@@ -85,6 +97,9 @@ updates:
       day: monday
       time: "06:00"
     open-pull-requests-limit: 5
+    # Let a new release age a week before proposing it (reduces exposure to compromised releases).
+    cooldown:
+      default-days: 7
     labels:
       - dependencies
       - docker
