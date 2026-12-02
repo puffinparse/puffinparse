@@ -88,6 +88,10 @@ pub struct DocReport {
     /// Why there is no copy. Never contains a real value or the original file name.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub skipped: Option<String>,
+    /// Replace mode with update: the document, its terms and the settings are unchanged, so the
+    /// earlier run's verified copy was kept as it was.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unchanged: bool,
     /// Replace mode: roster entries found in the document, replaced like its terms.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub roster: Option<usize>,
@@ -1045,6 +1049,66 @@ impl Drop for Scratch {
 /// original-to-neutral table stays in the output's private state folder.
 const DOCUMENTS_FILE: &str = "documents.json";
 
+/// Per neutral id, what an earlier replace run made of a document whose copy passed the check:
+/// the hash of everything the copy depends on, and its report figures.
+const DONE_FILE: &str = "done.json";
+
+#[derive(Debug, Clone, Serialize, serde::Deserialize)]
+struct Done {
+    hash: String,
+    pages: usize,
+    redactions: BTreeMap<String, usize>,
+    route: String,
+    answers: usize,
+    #[serde(default)]
+    roster: Option<usize>,
+}
+
+fn load_done(out: &Path) -> BTreeMap<String, Done> {
+    std::fs::read_to_string(out.join(replace::STATE_DIR).join(DONE_FILE))
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default()
+}
+
+/// The real-to-fake rows of an earlier run: (document, kind, real, fake).
+fn load_mapping(out: &Path) -> Vec<(String, String, String, String)> {
+    let rows: Vec<serde_json::Value> = std::fs::read_to_string(out.join(replace::STATE_DIR).join("mapping.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default();
+    let field = |r: &serde_json::Value, k: &str| r[k].as_str().unwrap_or_default().to_string();
+    rows.iter().map(|r| (field(r, "document"), field(r, "kind"), field(r, "real"), field(r, "fake"))).collect()
+}
+
+/// A hash of everything a document's copy depends on: the source file, its terms, the kinds, the
+/// mode, the resolution, the roster (all of it: a new entry may occur in any channel, OCR
+/// included) and this tool's version. An update keeps a copy whose hash is unchanged.
+fn doc_hash(source: &[u8], terms: &[(String, String)], kinds: &[String], opts: &Options, roster: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut terms = terms.to_vec();
+    terms.sort();
+    let mut kinds = kinds.to_vec();
+    kinds.sort();
+    let mut h = Sha256::new();
+    let settings = serde_json::json!({
+        "version": env!("CARGO_PKG_VERSION"),
+        "mode": opts.mode,
+        "dpi": opts.dpi.clamp(72, 400),
+        "kinds": kinds,
+        "terms": terms,
+        "roster": hex(&Sha256::digest(roster)),
+    });
+    h.update(settings.to_string().as_bytes());
+    h.update([0]);
+    h.update(source);
+    hex(&h.finalize())
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
 fn load_documents(out: &Path) -> BTreeMap<String, String> {
     std::fs::read_to_string(out.join(replace::STATE_DIR).join(DOCUMENTS_FILE))
         .ok()
@@ -1321,6 +1385,12 @@ pub async fn anonymize(dataset_path: &Path, out: &Path, opts: &Options) -> Resul
     // MuPDF and poppler). The fakes are shared behind a lock, so every real value still gets one
     // fake across the run; results are put back in document order.
     let workers = concurrency(opts.concurrency);
+    let done = if opts.update { load_done(&out_root) } else { BTreeMap::new() };
+    let earlier_rows = if opts.update { load_mapping(&out_root) } else { Vec::new() };
+    let roster_bytes = match &opts.roster {
+        Some(p) => std::fs::read(p).map_err(|e| format!("cannot read {}: {e}", p.display()))?,
+        None => Vec::new(),
+    };
     let jobs: Vec<_> = ds
         .docs
         .iter()
@@ -1331,11 +1401,36 @@ pub async fn anonymize(dataset_path: &Path, out: &Path, opts: &Options) -> Resul
             let dest = out_root.join(&name);
             let terms = doc_terms(&doc.id);
             let (kinds, faker, root, roster) = (&kinds, &faker, &ds.root, &roster);
+            let (done, earlier_rows, roster_bytes) = (&done, &earlier_rows, &roster_bytes);
             async move {
                 let path = root.join(&doc.id);
                 if doc.kind == "pdf" && pdf_needs_password(&path).await {
                     let e = DocFailure::from("encrypted: the PDF needs a password to open".to_string());
-                    return (i, (id, dest, Err(e), Vec::new()));
+                    return (i, (id, dest, Err(e), Vec::new(), None));
+                }
+                let hash = match (faker, std::fs::read(&path)) {
+                    (Some(_), Ok(bytes)) => Some(doc_hash(&bytes, &terms, kinds, opts, roster_bytes)),
+                    _ => None,
+                };
+                // An update keeps a verified copy whose document, terms and settings are unchanged.
+                let answers = PathBuf::from(format!("{}.answers.json", dest.display()));
+                if let Some(d) = done.get(&id).filter(|d| Some(&d.hash) == hash.as_ref()) {
+                    if dest.is_file() && answers.is_file() {
+                        let rows = earlier_rows.iter().filter(|r| r.0 == doc.id).cloned().collect();
+                        let report = DocReport {
+                            id: id.clone(),
+                            output: Some(name.clone()),
+                            pages: d.pages,
+                            redactions: d.redactions.clone(),
+                            route: Some(d.route.clone()),
+                            answers: Some(d.answers),
+                            verified: Some(true),
+                            roster: d.roster,
+                            unchanged: true,
+                            ..Default::default()
+                        };
+                        return (i, (id, dest, Ok(report), rows, hash));
+                    }
                 }
                 let mut rows = Vec::new();
                 let result = match faker {
@@ -1378,7 +1473,7 @@ pub async fn anonymize(dataset_path: &Path, out: &Path, opts: &Options) -> Resul
                         }
                     }
                 };
-                (i, (id, dest, result, rows))
+                (i, (id, dest, result, rows, hash))
             }
             .boxed()
         })
@@ -1390,11 +1485,23 @@ pub async fn anonymize(dataset_path: &Path, out: &Path, opts: &Options) -> Resul
     let mut mapping: Vec<(String, String, String, String)> = Vec::new();
     let mut written = std::collections::BTreeSet::new();
     let mut stop = None;
-    for (i, (id, dest, result, rows)) in results {
+    let mut done_now: BTreeMap<String, Done> = BTreeMap::new();
+    for (i, (id, dest, result, rows, hash)) in results {
         let doc = &ds.docs[i];
         mapping.extend(rows);
         match result {
             Ok(r) => {
+                if let (Some(hash), Some(route), Some(answers)) = (hash, &r.route, r.answers) {
+                    let d = Done {
+                        hash,
+                        pages: r.pages,
+                        redactions: r.redactions.clone(),
+                        route: route.clone(),
+                        answers,
+                        roster: r.roster,
+                    };
+                    done_now.insert(id.clone(), d);
+                }
                 for (k, n) in &r.redactions {
                     *totals.entry(k.clone()).or_insert(0) += n;
                 }
@@ -1445,6 +1552,7 @@ pub async fn anonymize(dataset_path: &Path, out: &Path, opts: &Options) -> Resul
     if let Some(f) = faker {
         let f = f.into_inner().map_err(|_| "the fake values could not be saved".to_string())?;
         replace::write_mapping(&out_root, &mapping)?;
+        replace::write_private(&out_root.join(replace::STATE_DIR).join(DONE_FILE), &done_now)?;
         replace::save_faker_state(&out_root, &f.state())?;
     }
     let failed_checks = docs.iter().filter(|d| d.verified == Some(false)).count();
@@ -2267,12 +2375,36 @@ doc.save({}, "");
         let again = anonymize(
             &ds_dir,
             &src,
-            &Options { dpi: 150, terms_file: Some(terms_path), update: true, ..Options::default() },
+            &Options { dpi: 150, terms_file: Some(terms_path.clone()), update: true, ..Options::default() },
         )
         .await
         .unwrap();
         assert_eq!(again.docs[0].id, "doc-0001");
         assert_eq!(std::fs::read_to_string(out.join("doc-0001.pdf.answers.json")).unwrap(), key, "same fakes");
+        // Nothing changed: the verified copy is kept as it was, with its figures.
+        assert!(again.docs[0].unchanged, "{again:?}");
+        assert_eq!(
+            (again.docs[0].verified, again.docs[0].route.as_deref()),
+            (Some(true), report.docs[0].route.as_deref())
+        );
+        assert_eq!(again.docs[0].redactions, report.docs[0].redactions);
+        let mapping = std::fs::read_to_string(out.join(replace::STATE_DIR).join("mapping.json")).unwrap();
+        assert!(mapping.contains("jane-wu-statement.pdf"), "the kept copy's mapping rows stay");
+        // A new term for the document: it is done again.
+        std::fs::write(
+            &terms_path,
+            r#"{"terms": [{"text": "Jane Wu", "type": "person"}, {"text": "Jane Price", "type": "person"}, "Plan year"]}"#,
+        )
+        .unwrap();
+        let third = anonymize(
+            &ds_dir,
+            &src,
+            &Options { dpi: 150, terms_file: Some(terms_path.clone()), update: true, ..Options::default() },
+        )
+        .await
+        .unwrap();
+        assert!(!third.docs[0].unchanged && third.docs[0].verified == Some(true), "{third:?}");
+        assert!(third.docs[0].redactions.contains_key("term"), "{third:?}");
     }
     /// End to end with the real engines; skipped where Tesseract or poppler is not installed.
     /// Replace mode on a real digital PDF with subset fonts: the text layer is kept, no original
