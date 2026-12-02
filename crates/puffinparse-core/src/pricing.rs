@@ -61,8 +61,9 @@ fn parse_embedded() -> BTreeMap<String, PriceEntry> {
 /// Price per page for a fully-qualified model in `mode`, if known.
 ///
 /// An Azure OpenAI deployment (`azure_openai/<deployment>`) has no entry of its own unless one is
-/// set with [`set_prices`]; it is priced as the OpenAI model named in `AZURE_OPENAI_MODEL`, and is
-/// unpriced (`None`) when that is unset or unknown.
+/// set with [`set_prices`]; it is priced as its base OpenAI model (its entry in
+/// `AZURE_OPENAI_MODEL`, that variable's default, or its own name when that is an OpenAI model id),
+/// and is unpriced (`None`) when there is none or it is unknown.
 pub fn price_per_page(model: &str, mode: Mode) -> Option<f64> {
     let listed = table().read().ok()?.get(model).and_then(|e| e.for_mode(mode));
     listed.or_else(|| crate::providers::azure_openai::per_page_estimate(model))

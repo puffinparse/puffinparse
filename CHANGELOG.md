@@ -62,6 +62,15 @@ Python package `puffinparse` share a single version. Entries before the rename s
   stays as it is), sends PDFs with JPEG 2000 images through OCR, and the check reads image
   metadata, so a copy still carrying it fails.
 
+- `azure_openai`: each deployment is priced from its own base model, so an `eval run` comparing
+  deployments of different models no longer prices them all as the one `AZURE_OPENAI_MODEL`.
+  `AZURE_OPENAI_MODEL` also accepts `deployment=model` pairs (`Sol-Prod=gpt-6.1-sol,gpt-6-luna`; a
+  bare entry is the default for the rest), and a deployment named after an OpenAI model
+  (`gpt-6.1-sol`) is priced as that model, ahead of a bare default. An explicit `base_model` or a
+  `deployment=model` entry still wins. A malformed value is an `input` error on a call and when
+  `eval run` plans; a per-page estimate shows the deployment as unpriced instead. See the amendment
+  to ADR-29.
+
 ### Added
 
 - `eval anonymize`: a failed document's report says what was still readable, as channel, kind and a

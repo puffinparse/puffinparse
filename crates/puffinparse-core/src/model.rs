@@ -523,7 +523,8 @@ pub const PROVIDERS: &[ProviderInfo] = &[
     ProviderInfo {
         name: "azure_openai",
         display_name: "Azure OpenAI",
-        // Also reads AZURE_OPENAI_ENDPOINT (required) and AZURE_OPENAI_MODEL (optional, for pricing).
+        // Also reads AZURE_OPENAI_ENDPOINT (required) and AZURE_OPENAI_MODEL (optional, for pricing; one
+        // model or deployment=model pairs).
         env_var: "AZURE_OPENAI_API_KEY",
         // Display only: endpoints are per resource; the provider errors without one.
         base_url: "https://<resource>.openai.azure.com",

@@ -313,6 +313,10 @@ pub fn plan(spec: &RunSpec, via: &Via) -> Result<(Dataset, RunManifest), String>
         Some(p) => Some(core::util::parse_page_ranges(p).map_err(|e| e.to_string())?),
         None => None,
     };
+    if models.iter().any(|m| m.starts_with("azure_openai/")) {
+        // A malformed AZURE_OPENAI_MODEL would only show as "unpriced"; say what is wrong instead.
+        core::providers::azure_openai::check_env_model().map_err(|e| e.to_string())?;
+    }
     let estimate = estimate(&ds.docs, &models, selection.as_deref());
     let now = chrono::Utc::now();
     let manifest = RunManifest {
@@ -335,12 +339,22 @@ pub fn plan(spec: &RunSpec, via: &Via) -> Result<(Dataset, RunManifest), String>
 }
 
 pub fn estimate(docs: &[DatasetDoc], models: &[String], selection: Option<&[(u32, Option<u32>)]>) -> Estimate {
+    estimate_with(docs, models, selection, |m| core::pricing::price_per_page(m, Mode::Parse))
+}
+
+/// [`estimate`] with the per-page list price of each model given by `price_per_page`.
+fn estimate_with(
+    docs: &[DatasetDoc],
+    models: &[String],
+    selection: Option<&[(u32, Option<u32>)]>,
+    price_per_page: impl Fn(&str) -> Option<f64>,
+) -> Estimate {
     let pages: u32 = docs.iter().map(|d| d.billed_pages(selection)).sum();
     let mut per_model = BTreeMap::new();
     let mut unpriced = Vec::new();
     let mut total = 0.0;
     for m in models {
-        let usd = core::pricing::estimate_cost(m, Mode::Parse, pages);
+        let usd = price_per_page(m).map(|p| p * f64::from(pages));
         match usd {
             Some(u) => total += u,
             None => unpriced.push(m.clone()),
@@ -434,8 +448,9 @@ pub fn check_budget(est: &Estimate, max_cost_usd: Option<f64>) -> Result<(), Str
     if !est.unpriced_models.is_empty() {
         return Err(format!(
             "{} {} no list price, so a spending cap cannot be enforced for {}. For an Azure OpenAI deployment set \
-             AZURE_OPENAI_MODEL (or provider_options.base_model) to the OpenAI model it runs, or give it a per-page \
-             price with set_pricing; otherwise leave it out of the run",
+             AZURE_OPENAI_MODEL to the OpenAI model it runs (one model for all deployments, or \
+             deployment=model,deployment2=model2), or give it a per-page price with set_pricing; otherwise leave it \
+             out of the run",
             est.unpriced_models.join(", "),
             if est.unpriced_models.len() == 1 { "has" } else { "have" },
             if est.unpriced_models.len() == 1 { "it" } else { "them" }
@@ -973,6 +988,47 @@ mod tests {
             assert!(e.contains("azure_openai/Prod-Luna has no list price") && e.contains("AZURE_OPENAI_MODEL"), "{e}");
         }
         assert!(plan(&spec(&dir, &["azure_openai/bad name"]), &Via::Keys).is_err());
+    }
+
+    #[test]
+    fn deployments_priced_through_the_env_map_are_not_refused() {
+        let dir = dataset(2);
+        let (ds, _) = plan(&spec(&dir, &["tesseract"]), &Via::Keys).unwrap();
+        let models: Vec<String> =
+            ["azure_openai/Sol-Prod", "azure_openai/Terra-Eu", "azure_openai/luna"].map(String::from).to_vec();
+        let env = "Sol-Prod=gpt-6.1-sol,Terra-Eu=gpt-6.1-terra,gpt-6-luna";
+        let est = estimate_with(&ds.docs, &models, None, |m| {
+            core::providers::azure_openai::per_page_estimate_with_env(m, Some(env))
+        });
+        assert!(est.unpriced_models.is_empty(), "{:?}", est.unpriced_models);
+        let usd = |m: &str| est.per_model[m].usd.unwrap();
+        // Each deployment at its own model's price, not one price for all three.
+        assert!(usd("azure_openai/Sol-Prod") > usd("azure_openai/Terra-Eu"));
+        assert!(usd("azure_openai/Terra-Eu") > usd("azure_openai/luna"));
+        assert!(check_budget(&est, Some(100.0)).is_ok());
+        // The same three with no setting: refused as before.
+        let est = estimate_with(&ds.docs, &models, None, |m| {
+            core::providers::azure_openai::per_page_estimate_with_env(m, None)
+        });
+        assert_eq!(est.unpriced_models.len(), 3);
+        assert!(check_budget(&est, Some(100.0)).is_err());
+    }
+
+    #[test]
+    fn a_deployment_named_after_its_model_is_priced_by_plan() {
+        if std::env::var("AZURE_OPENAI_MODEL").is_ok() {
+            return; // the environment's default wins over the name then
+        }
+        let dir = dataset(2);
+        let (_, m) = plan(&spec(&dir, &["azure_openai/gpt-6.1-terra", "azure_openai/GPT-6-Luna"]), &Via::Keys).unwrap();
+        assert!(m.estimate.unpriced_models.is_empty(), "{:?}", m.estimate.unpriced_models);
+        let terra = m.estimate.per_model["azure_openai/gpt-6.1-terra"].usd.unwrap();
+        let luna = m.estimate.per_model["azure_openai/GPT-6-Luna"].usd.unwrap();
+        let openai = m.estimate.per_model["azure_openai/gpt-6.1-terra"].pages as f64
+            * core::pricing::price_per_page("openai/gpt-6.1-terra", Mode::Parse).unwrap();
+        assert!((terra - openai).abs() < 1e-4, "{terra} vs {openai}");
+        assert!(terra > luna);
+        assert!(check_budget(&m.estimate, Some(100.0)).is_ok());
     }
 
     #[test]
