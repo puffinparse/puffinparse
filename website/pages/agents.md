@@ -100,7 +100,7 @@ stdio, built into the CLI. It gives an agent five tools for single documents and
 | `get_output` | One document's output from every model, next to the path of the original. |
 | `record_review` | `doc`, `model`, `verdict` (`correct`, `minor_errors`, `major_errors`, `unusable`), `notes`. |
 | `open_viewer` | Starts the local viewer for a run and returns its link. |
-| `anonymize_dataset` | `dataset`, `out`, optional `mode` (`replace` or `redact`), `terms`, `terms_file`, `update`, `kinds`. Copies with the personal data replaced (or blacked out), made on your machine (see below). |
+| `anonymize_dataset` | `dataset`, `out`, optional `mode` (`replace` or `redact`), `terms`, `terms_file`, `roster`, `update`, `kinds`, `dpi`, `concurrency`, `debug`. Copies with the personal data replaced (or blacked out), made on your machine (see below). |
 | `document_text` | `file`. A document's text, read on your machine (its text layer, or OCR for scans), so the agent can check anonymized copies. |
 
 `file` is a local path (absolute is safest) or a public http(s) URL. Long output is cut at
@@ -228,13 +228,20 @@ consistent fake of the same shape:
 - Digital PDFs keep their text layer: the original characters are removed (not covered) and the
   fake is written at the same position in the closest standard font; text outside the page,
   annotations and the document's metadata are removed too. Scans, and PDFs whose text layer may
-  not show what the page shows (an invisible OCR layer, large images, turned pages or text,
-  optional layers), are read with Tesseract, and the fakes are drawn into the image, which is then
-  flattened.
+  not show what the page shows (an invisible OCR layer, large images, turned pages, turned text
+  that holds a value, optional layers), are read with Tesseract, and the fakes are drawn into the
+  image, which is then flattened. A form's sideways margin notes alone do not send it through OCR.
 - Every copy is checked before it is kept: if any replaced value or term can still be read in its
   text layer (including text off the page), in OCR of its rendered pages or in its metadata, the
-  copy is deleted and the document reported as skipped (`verified` is true for the others). OCR can
-  misread, so the agent still reads a few copies.
+  copy is deleted and the document reported as skipped, with the channel, kind and shape of what
+  was readable (`text layer: phone, 10 digits, 3 words`), never the value. `verified` means none
+  of the values and terms the copy was given is readable in it, not that it is anonymous: what
+  nobody listed and no pattern finds is not looked for. OCR can misread, so the agent still reads
+  a few copies. With `debug`, a failed copy and what failed in it are kept in the private folder
+  below for you to look at.
+- Phone numbers are found only in a phone shape (`(415) 555-0134`, `415-555-0134`,
+  `415.555.0134`, `415 555 0134`, ten plain digits, or `+` and 8 to 15 digits), never in a word
+  with a thousands comma or cents, so a statement's amount columns are left as they are.
 - Copies are named `doc-0001.pdf`, `doc-0002.pdf`, ...: no file name carries personal data, and no
   report or tool result names the original files.
 - Each copy gets an answer key, `<copy>.answers.json`, listing the fakes inserted.
@@ -246,9 +253,26 @@ consistent fake of the same shape:
 
 Names are only found if you list them: pass `terms`, or a terms file with one list for every
 document and one per document (`{"terms": [...], "documents": {"<file>": [...]}}`, each term a
-string or `{"text": "...", "type": "person|household|firm|address|term"}`). The agent then reads a
-few copies with `document_text`, adds anything it finds that still looks real, and runs again with
-`update` (same fakes). It reads the copies, not your originals, unless you tell it it may.
+string or `{"text": "...", "type": "person|household|firm|address|term"}`). A long list of names
+(every client, say) goes in a `roster` file of the same format: each document gets the names that
+occur in it, and every copy is checked for every roster name of two or more words. The agent then
+reads a few copies with `document_text`, adds anything it finds that still looks real, and runs
+again with `update` (same fakes; documents whose source, terms and settings did not change keep
+their copy). It reads the copies, not your originals, unless you tell it it may.
+
+**Dates and ids on financial documents.** `date` and `id` are off by default. `date` replaces
+*every* date it finds (statement periods, trade and settlement dates, tax years included), which
+changes the very values a statement or a tax form is about, so leave it off unless the documents
+carry dates of birth or other personal dates; then turn it on, knowing every date changes, or list
+the birth dates as terms instead. `id` replaces long codes mixing letters and digits (policy,
+claim or case references, CUSIPs): use it when such references identify a person (a policy or
+claim number), not when they are product or form codes the parse should keep. Account numbers
+after "Account", "Acct" or "A/C" are always replaced.
+
+Images with transparency, a palette, interlacing or CMYK colour are decoded and written again
+before OCR; a PDF that needs a password is skipped (`encrypted`), one that opens without one is
+read and its copy written unencrypted. Documents are worked on several at once (`concurrency`,
+default half the CPU cores).
 
 `mode: "redact"` keeps the earlier behaviour: black boxes in image-only copies. Replace mode needs
 MuPDF's `mutool`, plus Tesseract and `pdftoppm` (poppler) for scans; redact mode needs the last two.

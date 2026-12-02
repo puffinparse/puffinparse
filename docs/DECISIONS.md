@@ -648,3 +648,40 @@ release, with a changelog entry.
 step to 3.11 is expected when the runner image drops 3.10. Code may use 3.10 features (`zip(strict=)`,
 `collections.abc` generics); `Optional`/`Union` stay allowed by the ruff configuration.
 
+
+## ADR-32: The anonymizer's edit replaces what its check reads; phones need a phone shape
+
+**Status:** accepted, 2026-12-02.
+
+**Context.** Copies of digital statements and tax forms failed ADR-30's final check far more often
+than they leaked. The phone rule joined two to six neighbouring numeric words of 8 to 15 digits, so
+table columns side by side became "phone numbers"; the text edit read only MuPDF's words while the
+check also reads poppler's text and OCR, which split and join words differently; a single line of
+sideways margin text sent a whole form through OCR; and a name list too long to pass as terms had
+no place to go.
+
+**Decision.**
+- A phone number is a North American number in a phone shape (`(ddd) ddd-dddd`, `ddd-ddd-dddd`,
+  `ddd.ddd.dddd`, `ddd ddd dddd`, ten plain digits, optionally after a country code 1) or an
+  international number written with `+` and 8 to 15 digits; never a word with a thousands comma or
+  a two-digit decimal part, never more than four words. Edit and check share the rule. Cards need a
+  card grouping; an account number may be printed in up to four groups after its cue word.
+- The edit runs the detectors and terms over the texts the check reads, and replaces every known
+  value (those values, an earlier attempt's, and what the check looks for in the terms) wherever a
+  page's words spell its letters and digits, across word and line breaks, with the same fake. The
+  OCR redo and repair pass get the same values; the check also looks for values the original's text
+  layer held.
+- Turned text routes a document to OCR only when it holds a value or a term. Routing stays per
+  document: mixing edited text pages with flattened pages in one copy is left for later.
+- A roster (terms-file format) gives each document the entries that occur in it as terms; the check
+  looks for every multi-word roster entry in every copy, never single words.
+- `verified` means none of the values and terms the copy was given is readable in it. Failures name
+  the channel, kind and a value-free shape; `--debug` keeps failed copies in the private folder.
+- A value no fake of the usual kind exists for gets a generic fake of the same shape, never equal
+  to it and never another value's fake, instead of failing the document (this replaces the
+  corresponding point of ADR-30).
+
+**Consequences.** A phone number written in another shape ("415 5552671", a seven-digit local
+number) is no longer found by pattern: it must be listed, or it stays. Fewer copies fail and more
+keep their text layer. A roster name OCR misreads ("lvan" for "Ivan") is not found in a scan, as with
+any term. Changing the roster redoes every document on `--update`.

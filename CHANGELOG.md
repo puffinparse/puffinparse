@@ -9,6 +9,46 @@ Python package `puffinparse` share a single version. Entries before the rename s
 
 ## [Unreleased]
 
+### Fixed
+
+- `eval anonymize --mode replace`: a statement's amount columns side by side ("2025 15,234",
+  "1,234.56 789.00") are no longer read as phone numbers. A phone number is now a North American
+  number in a phone shape or an international one written with `+`, never a word with a thousands
+  comma or cents, at most four words; cards need a card grouping (two dates side by side are not a
+  card), and an account number may be printed in groups after its cue word ("Account 1234 5678").
+- The text-layer edit now finds values in the same texts the final check reads (poppler's text
+  layer, MuPDF's text and their different word splits) and replaces a known value wherever the
+  words spell it, so a number MuPDF splits into two words or a name the extractors join no longer
+  fails the copy. A redo by OCR is given the values the text layer held and replaces them however
+  OCR splits them, with the same fakes.
+- Text that does not run left to right (a tax form's margin notes) sends a PDF through OCR only when
+  it holds a value or a term; otherwise the text layer is kept.
+- A document no longer fails with "no fake ... value different from the original could be made": a
+  value no usual fake exists for (kept words only, initials, many emails of one length) gets a
+  generic fake of the same shape, still never equal to it and never another value's fake.
+- PNGs with transparency, a palette, interlacing or 16 bits, and CMYK JPEGs, are decoded and written
+  again instead of refused.
+- A PDF that needs a password is reported as skipped (`encrypted`) before any work; one that opens
+  with an empty password is read, and its copy is written without encryption.
+- Fakes side by side in MuPDF's text are no longer joined by the check into one unknown value.
+
+### Added
+
+- `eval anonymize`: a failed document's report says what was still readable, as channel, kind and a
+  value-free shape (`failures`, e.g. `text layer: phone, 10 digits, 3 words`). `--debug` (MCP
+  `debug`) keeps a failed copy and its details in the private `.puffinparse-anonymize/debug/`
+  folder.
+- `eval anonymize --roster <file>` (MCP `roster`): a long list of names in the terms-file format;
+  each document gets the names that occur in it as terms, and the final check looks for every
+  roster name of two or more words in every copy. The report counts roster names per document and
+  now says that `verified` means none of the values and terms a copy was given is readable in it,
+  not that it is anonymous.
+- `eval anonymize --concurrency N` (MCP `concurrency`): documents are worked on concurrently,
+  by default half the CPU cores; fakes stay consistent and the report stays in document order.
+- `eval anonymize --update` keeps the verified copy of every document whose source file, terms,
+  kinds, mode, resolution, roster and tool version are unchanged (reported `unchanged`).
+- Docs: when to turn on the `date` and `id` kinds for financial documents.
+
 ## [0.2.0] - 2026-12-02
 
 ### Changed
