@@ -174,35 +174,53 @@ fn phone_word(w: &str) -> Option<&str> {
     (phoneish(t) && !is_amount(t)).then_some(t)
 }
 
-/// A North American number in one of the shapes phone numbers are written in: `(ddd) ddd-dddd`,
-/// `(ddd)ddd-dddd`, `ddd-ddd-dddd`, `ddd.ddd.dddd`, `ddd ddd dddd`, ten plain digits, any of
-/// them after a country code `1` (`1-800-555-0199`, `1 (800) 555-0199`).
+/// A North American number as phone numbers are written: three digits (or `(ddd)`), three, four,
+/// each group followed by at most one separator (`-`, `.` or a space; a space after the bracket),
+/// mixed or none: `(415) 555-2671`, `(415)5552671`, `415-555-2671`, `415 555-2671`, `415 5552671`,
+/// `4155552671`; any of them after a country code `1` (`1-800-555-0199`, `1 (800) 555-0199`). Also
+/// a seven-digit local number written with a dash or dot (`555-2671`), never with a space, which
+/// two table cells would also make. Missing a real phone number is a leak, so every common
+/// grouping counts; amounts never reach here ([`phone_word`]).
 fn nanp(s: &str) -> bool {
     let b = s.as_bytes();
-    let dig = |r: &[u8]| r.iter().all(u8::is_ascii_digit);
-    let shaped = |b: &[u8]| {
-        if b.first() == Some(&b'(') {
-            if b.len() < 5 || b[4] != b')' || !dig(&b[1..4]) {
-                return false;
-            }
-            let r = b[5..].strip_prefix(b" ").unwrap_or(&b[5..]);
-            r.len() == 8 && dig(&r[..3]) && matches!(r[3], b'-' | b' ' | b'.') && dig(&r[4..])
-        } else {
-            b.len() == 12
-                && dig(&b[..3])
-                && dig(&b[4..7])
-                && dig(&b[8..])
-                && b[3] == b[7]
-                && matches!(b[3], b'-' | b'.' | b' ')
-        }
-    };
-    if b.len() == 10 && dig(b) {
+    let digits_at = |i: usize, n: usize| i + n <= b.len() && b[i..i + n].iter().all(u8::is_ascii_digit);
+    let sep = |i: usize| matches!(b.get(i), Some(b'-' | b'.' | b' '));
+    // Seven-digit local number.
+    if b.len() == 8 && digits_at(0, 3) && matches!(b[3], b'-' | b'.') && digits_at(4, 4) {
         return true;
     }
-    match b {
-        [b'1', b'-' | b' ' | b'.', rest @ ..] => shaped(rest),
-        _ => shaped(b),
+    let mut i = 0;
+    // Country code 1, then a separator (or straight into a bracket).
+    if b.len() > 10 && b[0] == b'1' && (sep(1) || b.get(1) == Some(&b'(')) {
+        i = if sep(1) { 2 } else { 1 };
     }
+    // Area code.
+    if b.get(i) == Some(&b'(') {
+        if !digits_at(i + 1, 3) || b.get(i + 4) != Some(&b')') {
+            return false;
+        }
+        i += 5;
+        if b.get(i) == Some(&b' ') {
+            i += 1;
+        }
+    } else {
+        if !digits_at(i, 3) {
+            return false;
+        }
+        i += 3;
+        if sep(i) {
+            i += 1;
+        }
+    }
+    // Exchange, line number.
+    if !digits_at(i, 3) {
+        return false;
+    }
+    i += 3;
+    if sep(i) {
+        i += 1;
+    }
+    digits_at(i, 4) && i + 4 == b.len()
 }
 
 /// A phone number: a North American one ([`nanp`]), or an international one written with `+`
@@ -1689,11 +1707,20 @@ mod tests {
             ("Paris +33123456789", vec!["+33123456789"]),
             // A row number before a phone number is not part of it.
             ("12 415 555 2671", vec!["415", "555", "2671"]),
+            // Mixed separators, partly grouped, and local numbers are phone numbers too.
+            ("Call 415-555.2671", vec!["415-555.2671"]),
+            ("Call 415 555-2671", vec!["415", "555-2671"]),
+            ("Call 415 5552671", vec!["415", "5552671"]),
+            ("Call (415)5552671", vec!["(415)5552671"]),
+            ("Call 415555-2671", vec!["415555-2671"]),
+            ("Desk 555-2671", vec!["555-2671"]),
+            ("Desk 555.2671", vec!["555.2671"]),
         ] {
             assert_eq!(phones(text), want, "{text}");
         }
-        // Mixed separators, too few or too many digits, and five words are not phone numbers.
-        for text in ["415-555.2671", "415 555 267", "+12 3456", "41 55 55 26 71"] {
+        // Too few digits, other groupings, a local number split by a space (two table cells) and
+        // five words are not phone numbers.
+        for text in ["415 555 267", "+12 3456", "41 55 55 26 71", "555 2671", "4155-552-671"] {
             assert_eq!(phones(text), Vec::<String>::new(), "{text}");
         }
     }
