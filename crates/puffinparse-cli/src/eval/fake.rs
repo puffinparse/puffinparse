@@ -11,8 +11,9 @@
 //! Fakes are injective: no fake word is handed to two real words of the same list, and no fake
 //! value to two real values of the same kind. A fake is never one of the real name words of the
 //! run's terms, and never equal to the value it replaces (non-ASCII letters and digits become
-//! ASCII ones, so a Cyrillic or CJK value always changes); when no such fake can be made, `fake`
-//! returns an error and the document fails instead of keeping the real value.
+//! ASCII ones, so a Cyrillic or CJK value always changes); when no fake of the usual kind can be
+//! made (a value of kept words only, every fake of that shape taken), a generic fake of the same
+//! shape stands in, still never equal to the value and never another value's fake.
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -610,11 +611,55 @@ impl Faker {
             chosen = Some(f);
             break;
         }
-        // Never name the value: this message ends up in reports.
-        let f = chosen.ok_or_else(|| format!("no fake {kind} value different from the original could be made"))?;
+        // No fake of the usual kind could be made (a value of kept words only, such as "Capital
+        // Group"; every email fake of that length taken; initials drawn the same): a generic fake
+        // of the same shape instead, so a document never fails for want of a fake.
+        let f = match chosen {
+            Some(f) => f,
+            None => self.fallback(kind, value),
+        };
         self.issued_values.insert((kind.to_string(), f.to_lowercase()), value.to_lowercase());
         self.values.insert(vkey, f.clone());
         Ok(f)
+    }
+
+    /// Whether `f` may stand for `value`: it differs from it, is not one of the run's real name
+    /// words, and was not given to another value of `kind`.
+    fn usable(&self, kind: &str, value: &str, f: &str) -> bool {
+        squash(f) != squash(value)
+            && !f.split(|c: char| !c.is_alphanumeric()).any(|w| self.reserved.contains(&w.to_lowercase()))
+            && self
+                .issued_values
+                .get(&(kind.to_string(), f.to_lowercase()))
+                .map_or(true, |r| *r == value.to_lowercase())
+    }
+
+    /// A fake of the same shape as `value` (letters for letters, digits for digits, the rest
+    /// kept; an email keeps a reserved `example` domain), never equal to it, never a real name
+    /// word of the run, and never another value's fake (a number is appended if every draw is
+    /// taken).
+    fn fallback(&self, kind: &str, value: &str) -> String {
+        let make = |salt: u32| -> String {
+            match value.split_once('@').filter(|_| kind == "email") {
+                Some((local, domain)) => {
+                    let tld = match domain.rsplit('.').next().map(str::to_ascii_lowercase).as_deref() {
+                        Some(t @ ("com" | "org" | "net")) => t.to_string(),
+                        _ => "com".to_string(),
+                    };
+                    format!("{}@example.{tld}", self.reshape("fallback", local, salt).to_lowercase())
+                }
+                None => self.reshape("fallback", value, salt),
+            }
+        };
+        let mut last = make(0);
+        for salt in 0..64 {
+            let f = make(salt);
+            if self.usable(kind, value, &f) {
+                return f;
+            }
+            last = f;
+        }
+        (2..).map(|n| format!("{last}{n}")).find(|f| self.usable(kind, value, f)).unwrap_or(last)
     }
 
     fn fake_once(&mut self, kind: &str, value: &str, salt: u32) -> String {
@@ -1106,8 +1151,9 @@ mod tests {
         // An untyped term of plain words gets a name, not reshaped letters.
         let t = f.fake("term", "Acme").unwrap();
         assert!(LAST.contains(&t.as_str()) || FIRST.contains(&t.as_str()), "{t}");
-        // A value made only of kept words cannot change: an error, never the real value.
-        assert!(f.fake("household", "Family Trust").is_err());
+        // A value made only of kept words gets a generic fake of the same shape, never itself.
+        let trust = f.fake("household", "Family Trust").unwrap();
+        assert!(squash(&trust) != squash("Family Trust") && trust.len() == "Family Trust".len(), "{trust}");
     }
 
     #[test]
@@ -1135,6 +1181,44 @@ mod tests {
         // Accounts too: two different numbers never share a fake.
         let a: BTreeSet<String> = (0..500).map(|i| h.fake("account", &format!("{:06}", i % 100)).unwrap()).collect();
         assert_eq!(a.len(), 100);
+    }
+
+    /// Values no fake of the usual kind can be made for still get one: kept words only, initials
+    /// drawn the same, more emails of one length than the name lists can spell.
+    #[test]
+    fn every_value_gets_a_fake() {
+        let mut f = faker();
+        f.register_terms(&[("Capital Group".into(), "firm".into()), ("Jane Doe".into(), "person".into())]);
+        let mut seen: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        let mut values: Vec<(&str, String)> = vec![
+            ("firm", "Capital Group".into()),
+            ("firm", "The Advisors Group".into()),
+            ("household", "Family Trust".into()),
+            ("address", "North Ave".into()),
+            ("address", "PO Box".into()),
+            ("person", "Mr.".into()),
+            ("person", "J. D.".into()),
+            ("person", "Ö. Ü.".into()),
+            ("email", "a@b.co".into()),
+            ("email", "x@y".into()),
+            ("email", "\"odd local\"@corp.com".into()),
+            ("email", "jöhn.dœ@corp.com".into()),
+        ];
+        for i in 0..200 {
+            values.push(("email", format!("user{i:03}.name@corp{}.com", i % 7)));
+        }
+        for (kind, real) in &values {
+            let fake = f.fake(kind, real).unwrap_or_else(|e| panic!("{kind} {real}: {e}"));
+            assert_ne!(squash(&fake), squash(real), "{kind} {real} -> {fake}");
+            assert!(!fake.to_lowercase().split(|c: char| !c.is_alphanumeric()).any(|w| w == "jane" || w == "doe"));
+            if *kind == "email" {
+                assert!(fake.contains("@example."), "{real} -> {fake}");
+            }
+            assert!(
+                seen.entry(kind.to_string()).or_default().insert(fake.to_lowercase()),
+                "{kind} {real} -> {fake} twice"
+            );
+        }
     }
 
     #[test]
