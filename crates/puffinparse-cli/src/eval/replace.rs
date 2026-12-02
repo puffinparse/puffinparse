@@ -740,6 +740,8 @@ async fn scan_reason(
         Some("optional layers")
     } else if info.odd_images > 0 {
         Some("an image whose metadata cannot be removed")
+    } else if verify::inline_jpeg_with_metadata(&verify::decompressed(src, scratch).await?) {
+        Some("an inline image with metadata")
     } else if info.pages.iter().any(|p| p.rotate.rem_euclid(360) != 0) {
         Some("a turned page")
     } else if info.pages.iter().any(|p| p.invisible > 0) {

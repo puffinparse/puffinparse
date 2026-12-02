@@ -2614,7 +2614,9 @@ doc.save({}, "");
         let mut out = jpeg[..2].to_vec();
         out.extend(seg(0xe1, &exif));
         out.extend(seg(0xfe, b"owner SSN 123-45-6789"));
+        out.extend(seg(0xe2, b"ICC_PROFILE\0\x01\x01desc Jane Q Doe SSN 223-45-6789"));
         out.extend_from_slice(&jpeg[2..]);
+        out.extend_from_slice(b"TRAILER Jane Q Doe 323-45-6789");
         out
     }
 
@@ -2676,11 +2678,91 @@ doc.save({}, "");
             "{report:?}"
         );
         let copy = std::fs::read(out.join("doc-0001.pdf")).unwrap();
-        for gone in [&b"Jane Q Doe"[..], b"jane.doe@example.org", b"123-45-6789", b"Exif"] {
+        for gone in [
+            &b"Jane Q Doe"[..],
+            b"jane.doe@example.org",
+            b"123-45-6789",
+            b"223-45-6789",
+            b"323-45-6789",
+            b"Exif",
+            b"ICC_PROFILE",
+            b"TRAILER",
+        ] {
             assert!(!copy.windows(gone.len()).any(|w| w == gone), "{} in the copy", String::from_utf8_lossy(gone));
         }
         assert!(copy.windows(4).any(|w| w == b"JFIF"), "the image itself stays");
         assert_no_leak(&report, &out, &["Jane", "Doe", "123-45-6789"]).await;
+    }
+
+    /// An inline JPEG in a content stream (BI ... ID ... EI) with a comment cannot be cleaned by
+    /// the text edit: the document goes through OCR and no copy holds the comment.
+    #[tokio::test]
+    async fn an_inline_jpeg_with_metadata_goes_through_ocr() {
+        if !have_engines() {
+            return;
+        }
+        let dir = crate::eval::dataset::tempdir("inline");
+        let src = dir.with_extension("src.pdf");
+        make_pdf(&src, &[("[0, 0, 40, 20]", 0, "0.5 g 0 0 40 20 re f\n")], None);
+        let photo = dir.with_extension("photo.jpg");
+        let js = dir.with_extension("photo.js");
+        let path = |p: &Path| serde_json::to_string(&p.to_string_lossy()).unwrap();
+        std::fs::write(
+            &js,
+            format!(
+                "Document.openDocument({}).loadPage(0).toPixmap(Matrix.identity, ColorSpace.DeviceRGB, false).saveAsJPEG({}, 80);",
+                path(&src),
+                path(&photo)
+            ),
+        )
+        .unwrap();
+        let r = std::process::Command::new(crate::eval::stext::mutool_cmd()).arg("run").arg(&js).output().unwrap();
+        assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+        let plain = std::fs::read(&photo).unwrap();
+        let (w, h) = jpeg_size(&plain).unwrap();
+        let mut jpeg = plain[..2].to_vec();
+        jpeg.extend_from_slice(&[0xff, 0xfe, 0x00, 0x17]);
+        jpeg.extend_from_slice(b"inline SSN 523-45-6789");
+        jpeg.extend_from_slice(&plain[2..]);
+        let mut content = b"BT /F1 12 Tf 72 700 Td (Monthly statement of activity for the period.) Tj ET\n".to_vec();
+        content.extend_from_slice(
+            format!("q 100 0 0 50 72 400 cm BI /W {w} /H {h} /CS /RGB /BPC 8 /F /DCT ID ").as_bytes(),
+        );
+        content.extend_from_slice(&jpeg);
+        content.extend_from_slice(b"\nEI Q\n");
+        let objs: Vec<Vec<u8>> = vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Count 1 /Kids [3 0 R] >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>".to_vec(),
+            [format!("<< /Length {} >>\nstream\n", content.len()).into_bytes(), content.clone(), b"\nendstream".to_vec()].concat(),
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+        ];
+        let mut pdf = b"%PDF-1.4\n".to_vec();
+        let mut offs = Vec::new();
+        for (i, o) in objs.iter().enumerate() {
+            offs.push(pdf.len());
+            pdf.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+            pdf.extend_from_slice(o);
+            pdf.extend_from_slice(b"\nendobj\n");
+        }
+        let xref = pdf.len();
+        pdf.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+        for o in offs {
+            pdf.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+        }
+        pdf.extend_from_slice(
+            format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes(),
+        );
+        std::fs::write(dir.join("inline.pdf"), &pdf).unwrap();
+        let out = dir.with_extension("out");
+        let report = anonymize(&dir, &out, &Options { dpi: 150, ..Options::default() }).await.unwrap();
+        assert_eq!(
+            (report.docs[0].route.as_deref(), report.docs[0].verified),
+            (Some("scan"), Some(true)),
+            "{report:?}"
+        );
+        let copy = std::fs::read(out.join("doc-0001.pdf")).unwrap();
+        assert!(!copy.windows(11).any(|w| w == b"523-45-6789"));
     }
 
     #[test]

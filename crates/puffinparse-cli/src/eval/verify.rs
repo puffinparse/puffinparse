@@ -404,9 +404,18 @@ pub fn pdf_text(data: &[u8]) -> String {
             jpeg_text(body, &mut out);
         } else if dict.contains("/JPXDecode") {
             jpx_text(body, &mut out);
-        } else if body.is_empty() || printable * 10 >= body.len() * 9 {
-            // Text-like (content streams): its strings only, never its operators.
-            strings(body, &mut out);
+        } else {
+            if body.is_empty() || printable * 10 >= body.len() * 9 {
+                // Text-like (content streams): its strings only, never its operators.
+                strings(body, &mut out);
+            }
+            // JPEGs inside another stream (inline images in a content stream: BI ... ID ... EI).
+            for at in body.windows(3).enumerate().filter(|(_, w)| *w == [0xff, 0xd8, 0xff]).map(|(i, _)| i).take(64) {
+                let rest = &body[at..];
+                let mut text = String::new();
+                jpeg_text(rest, &mut text);
+                out.push_str(&text);
+            }
         }
         pos = body_end + "endstream".len();
     }
@@ -417,12 +426,14 @@ pub fn pdf_text(data: &[u8]) -> String {
 }
 
 /// Text a metadata segment or box may hold: as PDFDocEncoding / UTF-8, and as UTF-16 in both
-/// byte orders (EXIF's Windows tags are UTF-16).
+/// byte orders from either byte (EXIF's Windows tags and font names are UTF-16).
 fn segment_text(payload: &[u8], out: &mut String) {
     out.push_str(&decode(payload));
     out.push('\n');
-    for be in [false, true] {
+    for (be, skip) in [(false, 0), (true, 0), (false, 1), (true, 1)] {
         let units: Vec<u16> = payload
+            .get(skip..)
+            .unwrap_or_default()
             .chunks(2)
             .map(|c| {
                 let (a, b) = (c[0], *c.get(1).unwrap_or(&0));
@@ -438,15 +449,20 @@ fn segment_text(payload: &[u8], out: &mut String) {
     }
 }
 
-/// The text of a JPEG's metadata segments the edit removes (EXIF and XMP in APP1, APP3 to APP13
-/// with IPTC and Photoshop data, APP15, comments), wherever they stand, between scans included.
-pub fn jpeg_text(data: &[u8], out: &mut String) {
+/// A JPEG's segments (marker, payload) and the bytes after its end.
+pub type JpegParts<'a> = (Vec<(u8, &'a [u8])>, &'a [u8]);
+
+/// A JPEG's segments (marker, payload) up to its end (EOI), scans included, and the bytes after
+/// it; `None` when `data` is not a JPEG.
+pub fn jpeg_parts(data: &[u8]) -> Option<JpegParts<'_>> {
     if !data.starts_with(&[0xff, 0xd8]) {
-        return;
+        return None;
     }
+    let mut segs = Vec::new();
     let mut i = 2;
     while i + 1 < data.len() {
         if data[i] != 0xff {
+            // Entropy-coded data after a scan header: up to the next marker.
             i += 1;
             continue;
         }
@@ -455,16 +471,79 @@ pub fn jpeg_text(data: &[u8], out: &mut String) {
             i += if m == 0xff { 1 } else { 2 };
             continue;
         }
-        if m == 0xd9 || i + 4 > data.len() {
+        if m == 0xd9 {
+            return Some((segs, &data[i + 2..]));
+        }
+        if i + 4 > data.len() {
             break;
         }
         let len = u16::from_be_bytes([data[i + 2], data[i + 3]]) as usize;
         let end = (i + 2 + len).min(data.len());
-        if m == 0xe1 || (0xe3..=0xed).contains(&m) || m == 0xef || m == 0xfe {
-            segment_text(&data[(i + 4).min(end)..end], out);
-        }
+        segs.push((m, &data[(i + 4).min(end)..end]));
         i = end;
     }
+    Some((segs, &[]))
+}
+
+/// The text a JPEG can hold besides its pixels: every APPn segment (EXIF, XMP, ICC, IPTC,
+/// Photoshop, ...), every comment, and whatever follows its end. Inside a content stream (an
+/// inline image) the trailing bytes stop at `EI`.
+pub fn jpeg_text(data: &[u8], out: &mut String) {
+    let Some((segs, trailing)) = jpeg_parts(data) else { return };
+    for (m, payload) in segs {
+        if (0xe0..=0xef).contains(&m) || m == 0xfe {
+            segment_text(payload, out);
+        }
+    }
+    let end = trailing.windows(2).position(|w| w == b"EI").unwrap_or(trailing.len());
+    if end > 0 {
+        segment_text(&trailing[..end], out);
+    }
+}
+
+/// Every stream of a decompressed PDF, binary ones included (fonts, colour profiles, image
+/// data), read as Latin-1 and as UTF-16 in both byte orders: where the check looks for the known
+/// values of at least five letters and digits, which random bytes do not spell by chance.
+pub fn binary_text(data: &[u8]) -> String {
+    let mut out = String::new();
+    let mut pos = 0;
+    while let Some(s) = find(data, b"stream", pos) {
+        let body_start = s + 6;
+        let body_end = find(data, b"endstream", body_start).unwrap_or(data.len());
+        if s == 0 || !data[s - 1].is_ascii_alphabetic() {
+            segment_text(&data[body_start..body_end], &mut out);
+        }
+        pos = body_end + "endstream".len();
+    }
+    out
+}
+
+/// Whether a PDF (decompressed, images left as they are) has a JPEG inside a content stream (an
+/// inline image) that carries anything besides what decoding needs: an APPn segment other than
+/// JFIF and Adobe, a comment, or bytes after its end. The text-layer edit cannot remove those.
+pub fn inline_jpeg_with_metadata(data: &[u8]) -> bool {
+    let mut pos = 0;
+    while let Some(s) = find(data, b"stream", pos) {
+        let body_start = s + 6;
+        let body_end = find(data, b"endstream", body_start).unwrap_or(data.len());
+        let dict_start = data[..s].windows(3).rposition(|w| w == b"obj").unwrap_or(0);
+        let image = String::from_utf8_lossy(&data[dict_start..s]).contains("/Subtype /Image")
+            || String::from_utf8_lossy(&data[dict_start..s]).contains("/Subtype/Image");
+        if !image {
+            let body = &data[body_start..body_end];
+            for at in body.windows(3).enumerate().filter(|(_, w)| *w == [0xff, 0xd8, 0xff]).map(|(i, _)| i) {
+                if let Some((segs, trailing)) = jpeg_parts(&body[at..]) {
+                    let extra = segs.iter().any(|(m, _)| (0xe1..=0xed).contains(m) || *m == 0xef || *m == 0xfe);
+                    let end = trailing.windows(2).position(|w| w == b"EI").unwrap_or(trailing.len());
+                    if extra || trailing[..end].iter().any(|c| !c.is_ascii_whitespace()) {
+                        return true;
+                    }
+                }
+            }
+        }
+        pos = body_end + "endstream".len();
+    }
+    false
 }
 
 /// The text of a JPEG 2000 image's XML and UUID boxes and its codestream comments.
@@ -510,20 +589,23 @@ pub fn jpx_text(data: &[u8], out: &mut String) {
     }
 }
 
-/// The copy's strings and metadata, decompressed by `mutool clean -d` (images left as they are,
-/// so their own metadata segments can be read).
-async fn metadata(copy: &Path, scratch: &Path) -> Result<String, String> {
+/// The copy's strings and metadata (see [`pdf_text`]), and all its streams as raw text (see
+/// [`binary_text`]), from `mutool clean -d -i` (decompressed, images left as they are, so their
+/// own metadata segments can be read).
+async fn metadata(copy: &Path, scratch: &Path) -> Result<(String, String), String> {
+    let data = decompressed(copy, scratch).await?;
+    Ok((pdf_text(&data), binary_text(&data)))
+}
+
+/// A PDF as `mutool clean -d -i` writes it: streams decompressed, images left as they are.
+pub(super) async fn decompressed(pdf: &Path, scratch: &Path) -> Result<Vec<u8>, String> {
     let dump = scratch.join("verify-dump.pdf");
     let cmd = stext::mutool_cmd();
-    run(
-        &cmd,
-        &["clean".as_ref(), "-d".as_ref(), "-i".as_ref(), copy.as_os_str(), dump.as_os_str()],
-        stext::MUTOOL_HINT,
-    )
-    .await?;
+    run(&cmd, &["clean".as_ref(), "-d".as_ref(), "-i".as_ref(), pdf.as_os_str(), dump.as_os_str()], stext::MUTOOL_HINT)
+        .await?;
     let data = std::fs::read(&dump).map_err(|e| e.to_string())?;
     let _ = std::fs::remove_file(&dump);
-    Ok(pdf_text(&data))
+    Ok(data)
 }
 
 /// Whether the pattern detectors (`kinds`: emails, phones, SSNs, ...) still find a value in
@@ -653,7 +735,11 @@ pub async fn check(
     failed.extend(leak("text layer", &text_layer(copy).await?));
     let layer = stext::read(copy, scratch).await?;
     failed.extend(leak("stext", &stext_text(&layer)));
-    failed.extend(leak("metadata", &metadata(copy, scratch).await?));
+    let (meta, binary) = metadata(copy, scratch).await?;
+    failed.extend(leak("metadata", &meta));
+    // Every stream, binary ones too, for the known values long enough not to occur by chance.
+    let long: Vec<Probe> = probes.iter().filter(|p| p.compact.chars().count() >= 5).cloned().collect();
+    failed.extend(found(&binary, &long).map(|p| Failure::new("metadata", &p.kind, &p.text)));
     // Turned renders are searched for the replaced values only: read sideways or upside down,
     // a fake can look like some other number ("6882-6628" upside down reads "8299-2889").
     let (upright, sideways) = ocr(copy, dpi, turned, scratch).await?;
@@ -749,6 +835,36 @@ mod tests {
         let fakes = ["(415)-555-0192".to_string(), "(415)555 0146".to_string()];
         assert!(!unreplaced_(&text, &kinds, &fakes, &[]));
         assert!(unreplaced_(&text.replace('\n', " "), &kinds, &fakes, &[]), "joined, they would fail the copy");
+    }
+
+    /// Every APP segment and the bytes after a JPEG's end are read; an inline JPEG with metadata
+    /// is told apart from a clean one; every stream, binary too, is searched for long known values.
+    #[test]
+    fn every_place_in_a_jpeg_and_every_stream_is_read() {
+        let clean: &[u8] = &[0xff, 0xd8, 0xff, 0xe0, 0, 4, 0, 0, 0xff, 0xda, 0, 2, 1, 2, 0xff, 0xd9];
+        let mut app2 = clean[..2].to_vec();
+        app2.extend_from_slice(&[0xff, 0xe2, 0, 22]);
+        app2.extend_from_slice(b"Jane Q Doe 223456789\0");
+        app2.extend_from_slice(&clean[2..]);
+        app2.extend_from_slice(b"after the end 323-45-6789");
+        let mut text = String::new();
+        jpeg_text(&app2, &mut text);
+        assert!(text.contains("Jane Q Doe") && text.contains("323-45-6789"), "{text}");
+        let inline = |jpeg: &[u8]| {
+            let mut c = b"1 0 obj\n<< /Length 9 >>\nstream\nq BI /W 2 /H 2 /F /DCT ID ".to_vec();
+            c.extend_from_slice(jpeg);
+            c.extend_from_slice(b"\nEI Q\nendstream\nendobj\n");
+            c
+        };
+        assert!(!inline_jpeg_with_metadata(&inline(clean)));
+        assert!(inline_jpeg_with_metadata(&inline(&app2)));
+        // A raw font stream naming a term, and random-looking bytes around it.
+        let mut font = b"1 0 obj\n<< /Length 30 >>\nstream\n\x01\x93".to_vec();
+        font.extend_from_slice(b"\x00 \x00W\x00h\x00i\x00t\x00f\x00i\x00e\x00l\x00d\xff\x00");
+        font.extend_from_slice(b"\nendstream\nendobj\n");
+        let p = probes(&[], &[t("Robert Whitfield", "person")]);
+        assert!(found_(&binary_text(&font), &p), "a UTF-16 name in a font");
+        assert!(!found_(&pdf_text(&font), &p), "the strings alone do not hold it");
     }
 
     #[test]

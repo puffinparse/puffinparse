@@ -121,12 +121,15 @@ for (var p = 0; p < doc.countPages(); p++) {
   pageObj.put("Contents", arr);
 }
 
-// JPEG images are kept byte for byte, and so would be their EXIF, XMP, IPTC / Photoshop and comment
-// segments (an author, a copyright line, a caption): every segment but JFIF (APP0), ICC (APP2) and
-// Adobe (APP14), which the decoder needs, is removed; the image data stays as it is. (JPEG 2000
-// images and JPEGs behind another filter go through the scan route instead.)
-function isDropped(m) {
-  return m == 0xe1 || (m >= 0xe3 && m <= 0xed) || m == 0xef || m == 0xfe;
+// JPEG images are kept byte for byte, and so would be everything a JPEG can carry besides its
+// pixels: EXIF, XMP, ICC profiles, IPTC / Photoshop data, comments, a JFIF thumbnail, bytes after
+// its end. Only what decoding needs is kept: SOI, APP0 (JFIF, without a thumbnail), APP14 (Adobe),
+// the tables (DQT, DHT, DAC, DRI), the frame header, the scans with their data, DNL, and EOI;
+// nothing after EOI. (JPEG 2000 images and JPEGs behind another filter, and inline JPEGs with
+// metadata, go through the scan route instead.)
+function isKept(m) {
+  return m == 0xe0 || m == 0xee || m == 0xdb || m == 0xc4 || m == 0xcc || m == 0xdd || m == 0xdc || m == 0xda ||
+    (m >= 0xc0 && m <= 0xcf && m != 0xc4 && m != 0xc8 && m != 0xcc);
 }
 function stripJpeg(b) {
   var n = b.getLength();
@@ -134,7 +137,7 @@ function stripJpeg(b) {
   var out = new Buffer();
   out.writeByte(0xff);
   out.writeByte(0xd8);
-  var i = 2, changed = false;
+  var i = 2;
   while (i < n) {
     if (b.readByte(i) != 0xff) {
       // Entropy-coded data after a scan header: copy it up to the next marker.
@@ -150,19 +153,26 @@ function stripJpeg(b) {
       i = j;
       continue;
     }
-    if (i + 1 >= n) { out.writeByte(0xff); break; }
+    if (i + 1 >= n) break;
     var m = b.readByte(i + 1);
-    if (m == 0xff) { out.writeByte(0xff); i++; continue; }
-    if (m == 0xd9) { out.writeBuffer(b.slice(i, n)); break; }
+    if (m == 0xff) { i++; continue; }
+    if (m == 0xd9) { out.writeByte(0xff); out.writeByte(0xd9); break; }
     if (m == 0x00 || m == 0x01 || (m >= 0xd0 && m <= 0xd7)) { out.writeByte(0xff); out.writeByte(m); i += 2; continue; }
-    if (i + 4 > n) { out.writeBuffer(b.slice(i, n)); break; }
+    if (i + 4 > n) break;
     var len = (b.readByte(i + 2) << 8) | b.readByte(i + 3);
     var end = Math.min(n, i + 2 + len);
-    if (isDropped(m)) changed = true;
-    else out.writeBuffer(b.slice(i, end));
+    if (m == 0xe0 && len > 16) {
+      // JFIF with a thumbnail: the header alone, thumbnail size 0 x 0.
+      out.writeBuffer(b.slice(i, i + 2));
+      out.writeByte(0); out.writeByte(16);
+      out.writeBuffer(b.slice(i + 4, i + 16));
+      out.writeByte(0); out.writeByte(0);
+    } else if (isKept(m)) {
+      out.writeBuffer(b.slice(i, end));
+    }
     i = end;
   }
-  return changed ? out : null;
+  return out.getLength() != n ? out : null;
 }
 function onlyFilter(obj, name) {
   var f = obj.get("Filter");
