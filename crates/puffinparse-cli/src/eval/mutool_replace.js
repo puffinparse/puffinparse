@@ -236,7 +236,10 @@ for (var k = 1; k < doc.countObjects(); k++) {
   keepOnly(so, IMAGE_KEYS);
   var fs = filters(so);
   if (fs.length == 1 && fs[0] == "/DCTDecode") {
-    so.writeRawStream(stripJpeg(so.readRawStream()));
+    var clean = stripJpeg(so.readRawStream());
+    // The route check sends such a document through OCR; never keep a JPEG left uncleaned.
+    if (!clean) throw new Error("a JPEG image that cannot be read");
+    so.writeRawStream(clean);
     continue;
   }
   // Pixels stored without a lossy or special codec: anything after the last pixel row goes.

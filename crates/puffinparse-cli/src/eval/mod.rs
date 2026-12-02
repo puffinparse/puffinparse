@@ -180,7 +180,8 @@ pub struct AnonymizeArgs {
     /// source, terms and settings are unchanged keep their verified copy.
     #[arg(long)]
     update: bool,
-    /// Kinds of personal data to detect: email, phone, card, iban, ssn, account, date, id (default: email, phone, card, iban, ssn, account).
+    /// Kinds of personal data to detect: email, phone, card, iban, ssn, account, date, id. Replaces the
+    /// default list (email, phone, card, iban, ssn, account): to add date or id, name the defaults too.
     #[arg(long, value_delimiter = ',')]
     kinds: Vec<String>,
     /// Rendering resolution for PDF pages.

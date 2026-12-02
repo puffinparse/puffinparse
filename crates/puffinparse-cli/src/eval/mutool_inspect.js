@@ -54,6 +54,11 @@ if (pdf) {
     if (f.isArray()) { for (var q = 0; q < f.length; q++) names.push(f.get(q).toString()); }
     else names.push(f.toString());
     if (names.indexOf("/JPXDecode") >= 0 || (names.indexOf("/DCTDecode") >= 0 && names.length > 1)) odd_images++;
+    // A JPEG stream that does not start like one: the edit could not clean it.
+    else if (names.length == 1 && names[0] == "/DCTDecode") {
+      var raw = so.readRawStream();
+      if (raw.getLength() < 4 || raw.readByte(0) != 0xff || raw.readByte(1) != 0xd8) odd_images++;
+    }
   }
 }
 print(JSON.stringify({ ocg: ocg, pages: pages, odd_images: odd_images }));

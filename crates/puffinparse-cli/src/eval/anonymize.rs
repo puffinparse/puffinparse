@@ -171,7 +171,9 @@ fn phone_word(w: &str) -> Option<&str> {
     let t = w
         .trim_start_matches(|c: char| !c.is_alphanumeric() && c != '+' && c != '(')
         .trim_end_matches(|c: char| !c.is_alphanumeric() && c != ')');
-    (phoneish(t) && !is_amount(t)).then_some(t)
+    // A date ("2026-10-12", "10/12/2026", "12.10.2026") is the `date` kind, never part of a phone
+    // number with a neighbouring number.
+    (phoneish(t) && !is_amount(t) && !is_date(t)).then_some(t)
 }
 
 /// A North American number as phone numbers are written: three digits (or `(ddd)`), three, four,
@@ -2167,6 +2169,9 @@ pub(crate) mod tests {
             "Lot ids 2201 3345 9987 1203 Settlement 20250115 20250220",
             "Shares 123456789 held",
             "Policy year 2025 premium 1,234.56",
+            "Due 2026-10-12 12345",
+            "Paid 01.10.2026 123 4567",
+            "On 10/12/2026 5551234",
             "Call premium 1,234.56 789.00",
         ] {
             let found: Vec<(String, String)> =
@@ -2987,6 +2992,51 @@ doc2.save({}, "");
             );
         }
         assert_no_leak(&report, &out, &["Jane", "Doe", "123-45-6789"]).await;
+    }
+
+    /// A JPEG stream the edit cannot read does not stop the document: it goes through OCR.
+    #[tokio::test]
+    async fn an_unreadable_jpeg_sends_the_document_through_ocr() {
+        if !have_engines() {
+            return;
+        }
+        let dir = crate::eval::dataset::tempdir("badjpeg");
+        let src = dir.with_extension("src.pdf");
+        make_pdf(&src, &[("[0, 0, 60, 30]", 0, "0.8 g 0 0 60 30 re f\n")], None);
+        let photo = dir.with_extension("photo.jpg");
+        let js = dir.with_extension("bad.js");
+        let path = |p: &Path| serde_json::to_string(&p.to_string_lossy()).unwrap();
+        std::fs::write(
+            &js,
+            format!(
+                r#"Document.openDocument({}).loadPage(0).toPixmap(Matrix.identity, ColorSpace.DeviceRGB, false).saveAsJPEG({}, 80);
+var doc = new PDFDocument();
+var font = doc.addSimpleFont(new Font("Helvetica"), "Latin");
+var image = doc.addImage(new Image({}));
+var junk = new Buffer(); for (var i = 0; i < 64; i++) junk.writeByte(65 + i % 26);
+image.writeRawStream(junk);
+var res = doc.addObject({{ Font: {{ F1: font }}, XObject: {{ Im0: image }} }});
+doc.insertPage(-1, doc.addPage([0, 0, 612, 792], 0, res, "BT /F1 12 Tf 72 700 Td (Statement for Jane Doe) Tj ET\nq 60 0 0 30 72 400 cm /Im0 Do Q\n"));
+doc.save({}, "");
+"#,
+                path(&src),
+                path(&photo),
+                path(&photo),
+                path(&dir.join("bad.pdf"))
+            ),
+        )
+        .unwrap();
+        let r = std::process::Command::new(crate::eval::stext::mutool_cmd()).arg("run").arg(&js).output().unwrap();
+        assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+        let out = dir.with_extension("out");
+        let opts = Options { dpi: 150, terms: vec!["Jane Doe".into()], ..Options::default() };
+        let report = anonymize(&dir, &out, &opts).await.unwrap();
+        assert_eq!(
+            (report.docs[0].route.as_deref(), report.docs[0].verified),
+            (Some("scan"), Some(true)),
+            "{report:?}"
+        );
+        assert_no_leak(&report, &out, &["Jane", "Doe"]).await;
     }
 
     #[test]

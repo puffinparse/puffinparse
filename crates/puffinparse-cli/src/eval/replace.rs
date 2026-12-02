@@ -993,6 +993,11 @@ fn unspaced_runs<'a>(parts: &'a [Part], words: &[PageWord], em: f64, size: (u32,
     runs
 }
 
+/// The same document read as a PDF: a copy made of it is one, whatever the original was.
+fn as_pdf(doc: &DatasetDoc) -> DatasetDoc {
+    DatasetDoc { kind: "pdf".into(), ..doc.clone() }
+}
+
 /// The share of `a`'s area that lies inside `b`.
 fn overlap(a: &core::BBox, b: &core::BBox) -> f64 {
     let w = (a.x1.min(b.x1) - a.x0.max(b.x0)).max(0.0);
@@ -1133,7 +1138,9 @@ async fn replace_checked(
         values.extend(reals(&earlier));
         values.extend(reals(&edited.planned));
         let known = known_values(&values, job.terms);
-        let mut again = scanned(doc, &first, &work, &[], job, &known, faker, scratch, &skip).await?;
+        // The first pass is a PDF of page images, whatever the original was (an image too).
+        let again_doc = as_pdf(doc);
+        let mut again = scanned(&again_doc, &first, &work, &[], job, &known, faker, scratch, &skip).await?;
         let _ = std::fs::remove_file(&first);
         let mut planned = std::mem::take(&mut edited.planned);
         // A fake OCR misread beyond the tolerance was replaced again: the new fake stands for the
@@ -1570,6 +1577,49 @@ mod tests {
         let runs = unspaced_runs(&parts, &words, 0.02, (1000, 1000));
         let shape: Vec<usize> = runs.iter().map(Vec::len).collect();
         assert_eq!(shape, [2, 1], "joined where there is no space, apart where there is one");
+    }
+
+    /// The repair pass reads the first pass's copy, a PDF, at full resolution even when the
+    /// original document was an image.
+    #[tokio::test]
+    async fn the_repair_pass_reads_an_image_documents_copy_as_a_pdf() {
+        let have = |cmd: &str| std::process::Command::new(cmd).arg("-v").output().is_ok();
+        if !have("pdftoppm") || !have(&stext::mutool_cmd()) {
+            return;
+        }
+        let dir = crate::eval::dataset::tempdir("repair");
+        let png = dir.join("scan.png");
+        let js = dir.join("png.js");
+        std::fs::write(
+            &js,
+            format!(
+                "var d = new PDFDocument(); d.insertPage(-1, d.addPage([0, 0, 400, 200], 0, d.addObject({{}}), \"0.5 g 10 10 100 50 re f\")); \
+                 d.loadPage(0).toPixmap(Matrix.scale(3, 3), ColorSpace.DeviceRGB, false).saveAsPNG({});",
+                serde_json::to_string(&png.to_string_lossy()).unwrap()
+            ),
+        )
+        .unwrap();
+        let r = std::process::Command::new(stext::mutool_cmd()).arg("run").arg(&js).output().unwrap();
+        assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+        let doc = DatasetDoc {
+            id: "scan.png".into(),
+            kind: "png".into(),
+            bytes: 0,
+            pages: Some(1),
+            truth: None,
+            answers: None,
+        };
+        let scratch = dir.join("s");
+        std::fs::create_dir_all(&scratch).unwrap();
+        let (pages, dpi) = anonymize::page_images(&doc, &png, &scratch, 150).await.unwrap();
+        let width = pages[0].1.size().0;
+        let copy = dir.join("first-pass.pdf");
+        let marked: Vec<_> = pages.into_iter().map(|(_, img)| (img, Vec::new())).collect();
+        anonymize::flatten(&marked, dpi, &copy, &scratch).await.unwrap();
+        let again = dir.join("s2");
+        std::fs::create_dir_all(&again).unwrap();
+        let (pages, _) = anonymize::page_images(&as_pdf(&doc), &copy, &again, 150).await.unwrap();
+        assert_eq!(pages[0].1.size().0, width, "the same resolution as the first pass");
     }
 
     #[test]
