@@ -8,9 +8,11 @@
 //! through [`openai::respond_at`].
 //!
 //! A deployment name does not say which model it runs, so pricing and the `temperature` /
-//! `reasoning` choice come from the optional base model: `provider_options.base_model`, else
-//! `AZURE_OPENAI_MODEL`. Known to the openai price table, it prices the call from its token
-//! usage; otherwise the cost is unknown (`None`) and neither sampling field is sent.
+//! `reasoning` choice come from the optional base model: `provider_options.base_model`, else the
+//! deployment's entry in `AZURE_OPENAI_MODEL` (a single model or `deployment=model,...` pairs),
+//! else the deployment name itself when it is an OpenAI model id (see [`resolve_base_model`]).
+//! Known to the openai price table, it prices the call from its token usage; otherwise the cost is
+//! unknown (`None`) and neither sampling field is sent.
 
 use super::openai::{self, Auth, Target};
 use super::vlm::{self, Answer, Completion};
@@ -23,7 +25,8 @@ use serde_json::Value;
 pub const NAME: &str = "azure_openai";
 const ENV_KEY: &str = "AZURE_OPENAI_API_KEY";
 const ENV_ENDPOINT: &str = "AZURE_OPENAI_ENDPOINT";
-/// The OpenAI model a deployment runs, e.g. `gpt-5.6-luna` (pricing and sampling only).
+/// The OpenAI model the deployments run, e.g. `gpt-5.6-luna`, or a per-deployment map
+/// `Sol-Prod=gpt-6.1-sol,gpt-6-luna` (pricing and sampling only).
 pub const ENV_MODEL: &str = "AZURE_OPENAI_MODEL";
 /// `provider_options` key overriding [`ENV_MODEL`] per call; consumed, never forwarded.
 const OPT_BASE_MODEL: &str = "base_model";
@@ -43,7 +46,7 @@ impl Provider for AzureOpenAi {
 
     async fn parse(&self, request: &DocumentRequest, model: &str) -> Result<ParseResponse> {
         let prompt = vlm::parse_prompt(request, Answer::Json);
-        let base = base_model(request);
+        let base = base_model(request, model)?;
         let call =
             respond(request, model, base.as_deref(), &prompt, openai::PARSE_SCHEMA_NAME, vlm::pages_schema()).await?;
         let cost = call_cost(base.as_deref(), &call);
@@ -54,7 +57,7 @@ impl Provider for AzureOpenAi {
 
     async fn extract(&self, request: &ExtractRequest, model: &str) -> Result<ExtractResponse> {
         let prompt = vlm::extract_prompt(request, Answer::Json);
-        let base = base_model(&request.document);
+        let base = base_model(&request.document, model)?;
         let call = respond(
             &request.document,
             model,
@@ -135,15 +138,98 @@ fn normalize_endpoint(raw: &str) -> String {
     e.to_string()
 }
 
-/// The OpenAI model behind the deployment: `provider_options.base_model`, else `AZURE_OPENAI_MODEL`.
-fn base_model(request: &DocumentRequest) -> Option<String> {
-    let from_request =
-        request.option(OPT_BASE_MODEL).and_then(Value::as_str).filter(|m| !m.trim().is_empty()).map(str::to_string);
-    from_request.or_else(env_base_model).and_then(|m| clean_base_model(&m))
+/// The OpenAI model behind `deployment` for this request (see [`resolve_base_model`]).
+fn base_model(request: &DocumentRequest, deployment: &str) -> Result<Option<String>> {
+    let option = request.option(OPT_BASE_MODEL).and_then(Value::as_str);
+    resolve_base_model(option, env_base_model().as_deref(), deployment)
 }
 
 fn env_base_model() -> Option<String> {
     std::env::var(ENV_MODEL).ok()
+}
+
+/// The OpenAI model a deployment runs, first match wins:
+///
+/// 1. `provider_options.base_model` (one call);
+/// 2. the deployment's own entry in `AZURE_OPENAI_MODEL` (`Sol-Prod=gpt-6.1-sol,...`);
+/// 3. the bare model in `AZURE_OPENAI_MODEL` (`gpt-6-luna`, or a bare entry of a map), for every
+///    deployment without an entry;
+/// 4. the deployment name itself, lowercased, when it is a model in the openai price table (a
+///    deployment literally named `gpt-6.1-sol`).
+///
+/// `None` when nothing applies. A malformed `AZURE_OPENAI_MODEL` is an `input` error, checked even
+/// when the option is given so a broken setting is noticed on the first call.
+fn resolve_base_model(option: Option<&str>, env: Option<&str>, deployment: &str) -> Result<Option<String>> {
+    let env = env.map(parse_env_models).transpose()?.unwrap_or_default();
+    Ok(option
+        .and_then(clean_base_model)
+        .or_else(|| env.for_deployment(deployment))
+        .or_else(|| inferred_base_model(deployment)))
+}
+
+/// `AZURE_OPENAI_MODEL`, parsed: a default for every deployment and per-deployment entries.
+#[derive(Debug, Default, PartialEq)]
+struct EnvModels {
+    default: Option<String>,
+    /// Deployment name (case kept) to base model (cleaned).
+    by_deployment: std::collections::BTreeMap<String, String>,
+}
+
+impl EnvModels {
+    fn for_deployment(&self, deployment: &str) -> Option<String> {
+        self.by_deployment.get(deployment).or(self.default.as_ref()).cloned()
+    }
+}
+
+/// Parse `AZURE_OPENAI_MODEL`: comma-separated entries, each `deployment=model` or a bare `model`
+/// (the default; at most one). A single bare model, today's form, is the one-entry case. Empty
+/// entries are skipped, so a blank value means unset.
+fn parse_env_models(raw: &str) -> Result<EnvModels> {
+    let bad = |entry: &str, why: &str| {
+        Error::input(format!(
+            "{ENV_MODEL}: {why} in '{entry}'; expected one OpenAI model (gpt-6-luna) or comma-separated \
+             deployment=model entries with at most one bare default (Sol-Prod=gpt-6.1-sol,Luna-Eu=gpt-6-luna,gpt-6-luna)"
+        ))
+        .with_provider(NAME)
+    };
+    let mut out = EnvModels::default();
+    for entry in raw.split(',').map(str::trim).filter(|e| !e.is_empty()) {
+        match entry.split_once('=') {
+            None => {
+                let model = clean_base_model(entry).ok_or_else(|| bad(entry, "empty model"))?;
+                if out.default.is_some() {
+                    return Err(bad(entry, "a second default model (an entry without '=')"));
+                }
+                out.default = Some(model);
+            }
+            Some((deployment, model)) => {
+                let deployment = deployment.trim();
+                if !crate::model::valid_deployment_name(deployment) {
+                    return Err(bad(entry, "an invalid deployment name (1-64 characters from A-Z a-z 0-9 . _ -)"));
+                }
+                if model.contains('=') {
+                    return Err(bad(entry, "more than one '='"));
+                }
+                let model = clean_base_model(model).ok_or_else(|| bad(entry, "an empty model"))?;
+                if out.by_deployment.insert(deployment.to_string(), model).is_some() {
+                    return Err(bad(entry, "a deployment listed twice"));
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// A deployment named after the model it runs (`gpt-6.1-sol`, any case) prices as that model.
+fn inferred_base_model(deployment: &str) -> Option<String> {
+    let model = deployment.trim().to_ascii_lowercase();
+    openai::per_page_estimate(&model).is_some().then_some(model)
+}
+
+/// Check `AZURE_OPENAI_MODEL` without making a call, so a malformed value fails before a run
+/// starts (estimates treat it as unpriced). `Ok` when it is unset.
+pub fn check_env_model() -> Result<()> {
+    env_base_model().map(|raw| parse_env_models(&raw)).transpose().map(drop)
 }
 
 /// Lowercase, trimmed, with an optional `openai/` prefix dropped; `None` when empty.
@@ -158,15 +244,18 @@ fn call_cost(base: Option<&str>, call: &Completion) -> Option<f64> {
     openai::provider_cost(base?, call.input_tokens, call.output_tokens)
 }
 
-/// Per-page estimate for `azure_openai/<deployment>` from `AZURE_OPENAI_MODEL` (the fallback in
-/// [`crate::pricing::price_per_page`]); `None` for other models or an unknown base model.
+/// Per-page estimate for `azure_openai/<deployment>` from its base model (the fallback in
+/// [`crate::pricing::price_per_page`]); `None` for other models, an unknown base model or a
+/// malformed `AZURE_OPENAI_MODEL`.
 pub(crate) fn per_page_estimate(qualified: &str) -> Option<f64> {
-    qualified.strip_prefix("azure_openai/")?;
-    estimate_for_base(env_base_model().as_deref())
+    per_page_estimate_with_env(qualified, env_base_model().as_deref())
 }
 
-fn estimate_for_base(base: Option<&str>) -> Option<f64> {
-    openai::per_page_estimate(&clean_base_model(base?)?)
+/// [`per_page_estimate`] with `AZURE_OPENAI_MODEL` given as `env` instead of read from the
+/// process, for callers (and tests) that price a run under a setting of their own.
+pub fn per_page_estimate_with_env(qualified: &str, env: Option<&str>) -> Option<f64> {
+    let deployment = qualified.strip_prefix("azure_openai/")?;
+    openai::per_page_estimate(&resolve_base_model(None, env, deployment).ok()??)
 }
 
 #[cfg(test)]
@@ -250,26 +339,123 @@ mod tests {
     #[test]
     fn base_model_comes_from_provider_options_first() {
         let req = pdf_request().provider_options(json!({"base_model": " OpenAI/GPT-5.6-Luna "}));
-        assert_eq!(base_model(&req).as_deref(), Some("gpt-5.6-luna"));
+        assert_eq!(base_model(&req, "Prod-Luna").unwrap().as_deref(), Some("gpt-5.6-luna"));
         let req = pdf_request().provider_options(json!({"base_model": "  "}));
         // A blank option counts as unset and falls back to the environment.
-        assert_eq!(base_model(&req), env_base_model().and_then(|m| clean_base_model(&m)));
+        if env_base_model().is_none() {
+            assert_eq!(base_model(&req, "Prod-Luna").unwrap(), None);
+        }
         assert_eq!(clean_base_model("gpt-4.1"), Some("gpt-4.1".into()));
         assert_eq!(clean_base_model(""), None);
     }
 
     #[test]
+    fn a_deployment_named_after_its_model_is_priced_as_that_model() {
+        assert_eq!(inferred_base_model("gpt-6.1-sol"), Some("gpt-6.1-sol".into()));
+        assert_eq!(inferred_base_model("GPT-6.1-Terra"), Some("gpt-6.1-terra".into()));
+        assert_eq!(inferred_base_model("Prod-Luna"), None, "not a model id");
+        assert_eq!(inferred_base_model("gpt-unknown"), None, "not in the openai price table");
+        assert_eq!(resolve_base_model(None, None, "GPT-6-Luna").unwrap().as_deref(), Some("gpt-6-luna"));
+    }
+
+    #[test]
+    fn env_map_parses_entries_and_a_bare_default() {
+        // Today's single model: the default for every deployment.
+        let one = parse_env_models(" OpenAI/GPT-6-Luna ").unwrap();
+        assert_eq!(one.default.as_deref(), Some("gpt-6-luna"));
+        assert!(one.by_deployment.is_empty());
+        assert_eq!(parse_env_models("  ").unwrap(), EnvModels::default());
+
+        let map = parse_env_models("Sol-Prod=gpt-6.1-sol, terra = openai/GPT-6.1-Terra ,gpt-6-luna,").unwrap();
+        assert_eq!(map.default.as_deref(), Some("gpt-6-luna"));
+        assert_eq!(map.for_deployment("Sol-Prod").as_deref(), Some("gpt-6.1-sol"));
+        assert_eq!(map.for_deployment("terra").as_deref(), Some("gpt-6.1-terra"));
+        // Deployment names keep their case: `sol-prod` is another deployment, so it gets the default.
+        assert_eq!(map.for_deployment("sol-prod").as_deref(), Some("gpt-6-luna"));
+
+        let no_default = parse_env_models("Sol-Prod=gpt-6.1-sol").unwrap();
+        assert_eq!(no_default.for_deployment("Other"), None);
+    }
+
+    #[test]
+    fn malformed_env_map_is_an_input_error() {
+        for (raw, why) in [
+            ("gpt-6-luna,gpt-6.1-sol", "second default"),
+            ("=gpt-6-luna", "invalid deployment name"),
+            ("bad name=gpt-6-luna", "invalid deployment name"),
+            ("Sol-Prod=", "empty model"),
+            ("Sol-Prod= openai/ ", "empty model"),
+            ("Sol-Prod=gpt-6.1-sol=x", "more than one '='"),
+            ("Sol-Prod=gpt-6.1-sol,Sol-Prod=gpt-6-luna", "listed twice"),
+        ] {
+            let e = parse_env_models(raw).unwrap_err();
+            assert_eq!(e.kind, ErrorKind::Input, "{raw}");
+            assert!(e.message.starts_with("AZURE_OPENAI_MODEL:") && e.message.contains(why), "{raw}: {e}");
+            assert!(
+                resolve_base_model(Some("gpt-6-luna"), Some(raw), "Sol-Prod").is_err(),
+                "checked with the option too"
+            );
+            assert!(per_page_estimate_with_env("azure_openai/Sol-Prod", Some(raw)).is_none(), "unpriced, no panic");
+        }
+    }
+
+    #[test]
+    fn base_model_precedence() {
+        let env = Some("Sol-Prod=gpt-6.1-sol,gpt-6-luna");
+        let r = |option, env, dep| resolve_base_model(option, env, dep).unwrap();
+        // 1. The option wins over everything, even an unknown model.
+        assert_eq!(r(Some("gpt-4.1"), env, "Sol-Prod").as_deref(), Some("gpt-4.1"));
+        assert_eq!(r(Some("my-finetune"), env, "gpt-6.2-sol").as_deref(), Some("my-finetune"));
+        // 2. The deployment's map entry wins over the bare default and the name.
+        assert_eq!(r(None, env, "Sol-Prod").as_deref(), Some("gpt-6.1-sol"));
+        assert_eq!(r(None, Some("gpt-6.2-sol=gpt-6-luna"), "gpt-6.2-sol").as_deref(), Some("gpt-6-luna"));
+        // 3. The bare default wins over the name, as AZURE_OPENAI_MODEL always has.
+        assert_eq!(r(None, env, "gpt-6.2-sol").as_deref(), Some("gpt-6-luna"));
+        assert_eq!(r(None, Some("gpt-6-luna"), "Other").as_deref(), Some("gpt-6-luna"));
+        // 4. The name, when nothing else applies.
+        assert_eq!(r(None, Some("Sol-Prod=gpt-6.1-sol"), "gpt-6.2-sol").as_deref(), Some("gpt-6.2-sol"));
+        assert_eq!(r(None, None, "Prod-Luna"), None);
+    }
+
+    #[test]
     fn per_page_estimate_follows_the_base_model() {
         let round = |x: f64| (x * 1e6).round() / 1e6;
+        let est = |env, q| per_page_estimate_with_env(q, env).map(round);
         // Same estimate as openai/gpt-5.6-luna in pricing.json.
-        assert_eq!(round(estimate_for_base(Some("gpt-5.6-luna")).unwrap()), 0.00114);
+        assert_eq!(est(Some("gpt-5.6-luna"), "azure_openai/Prod-Luna"), Some(0.00114));
         assert_eq!(
-            round(estimate_for_base(Some("openai/gpt-6-luna")).unwrap()),
-            round(crate::pricing::price_per_page("openai/gpt-6-luna", Mode::Parse).unwrap())
+            est(Some("openai/gpt-6-luna"), "azure_openai/Prod-Luna"),
+            Some(round(crate::pricing::price_per_page("openai/gpt-6-luna", Mode::Parse).unwrap()))
         );
-        assert!(estimate_for_base(Some("unknown-model")).is_none());
-        assert!(estimate_for_base(None).is_none());
-        assert!(per_page_estimate("openai/gpt-5.6-luna").is_none(), "only azure_openai models");
+        assert!(est(Some("unknown-model"), "azure_openai/Prod-Luna").is_none());
+        assert!(est(None, "azure_openai/Prod-Luna").is_none());
+        assert!(per_page_estimate_with_env("openai/gpt-5.6-luna", Some("gpt-5.6-luna")).is_none(), "only azure_openai");
+    }
+
+    #[test]
+    fn estimate_and_cost_are_per_deployment() {
+        let round = |x: f64| (x * 1e6).round() / 1e6;
+        let openai = |m: &str| round(openai::per_page_estimate(m).unwrap());
+        let env = Some("Sol=gpt-6.2-sol,Terra=gpt-6.1-terra,gpt-6-luna");
+        let est = |q| per_page_estimate_with_env(q, env).map(round);
+        assert_eq!(est("azure_openai/Sol"), Some(openai("gpt-6.2-sol")));
+        assert_eq!(est("azure_openai/Terra"), Some(openai("gpt-6.1-terra")));
+        assert_eq!(est("azure_openai/Anything"), Some(openai("gpt-6-luna")));
+        assert_ne!(est("azure_openai/Sol"), est("azure_openai/Terra"));
+        // Without the env var a deployment named after its model is still priced.
+        assert_eq!(
+            per_page_estimate_with_env("azure_openai/gpt-6.1-terra", None).map(round),
+            Some(openai("gpt-6.1-terra"))
+        );
+
+        // Per-call cost uses the same base model.
+        let raw: Value = serde_json::from_str(PARSE_FIXTURE).unwrap();
+        let call = Completion::new(raw, json!({}));
+        let cost = |dep| call_cost(resolve_base_model(None, env, dep).unwrap().as_deref(), &call);
+        let (sol, terra) = (cost("Sol").unwrap(), cost("Terra").unwrap());
+        assert!((sol - openai::provider_cost("gpt-6.2-sol", 2840, 366).unwrap()).abs() < 1e-12);
+        assert!((terra - openai::provider_cost("gpt-6.1-terra", 2840, 366).unwrap()).abs() < 1e-12);
+        assert!(sol != terra);
     }
 
     #[test]
@@ -401,6 +587,21 @@ mod tests {
             .as_str()
             .unwrap()
             .starts_with("data:application/pdf;base64,"));
+    }
+
+    #[tokio::test]
+    async fn a_deployment_named_after_its_model_is_costed_without_a_base_model() {
+        if env_base_model().is_some() {
+            return; // the environment's default would win over the name
+        }
+        let (base, captured) = crate::testutil::serve(vec![(200, PARSE_FIXTURE.to_string())]).await;
+        let req = pdf_request().base_url(base).api_key("k");
+        let resp = AzureOpenAi.parse(&req, "GPT-6.1-Terra").await.unwrap();
+        let expected = openai::provider_cost("gpt-6.1-terra", 2840, 366).unwrap();
+        assert!((resp.usage.provider_cost_usd.unwrap() - expected).abs() < 1e-12);
+        let sent: Value = serde_json::from_str(&captured.lock().unwrap()[0].body).unwrap();
+        assert_eq!(sent["model"], "GPT-6.1-Terra", "the deployment name, case kept");
+        assert_eq!(sent["reasoning"]["effort"], "low", "a known reasoning model");
     }
 
     #[tokio::test]
