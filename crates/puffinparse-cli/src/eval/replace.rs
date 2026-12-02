@@ -1198,7 +1198,7 @@ async fn check(
     probes.extend(verify::whole_probes(job.roster));
     let fakes: Vec<String> = edited.planned.iter().map(|p| p.fake.clone()).collect();
     let kept: Vec<String> = edited.remaining.split_whitespace().map(str::to_string).collect();
-    verify::check(copy, &probes, job.kinds, &fakes, &kept, job.dpi, &edited.turned, scratch).await
+    verify::check(copy, &probes, job.kinds, &fakes, &kept, job.dpi, &edited.turned, job.roster, scratch).await
 }
 
 // ---- the key and the mapping ---------------------------------------------------------------------

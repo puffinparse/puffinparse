@@ -520,11 +520,18 @@ pub async fn check(
     kept: &[String],
     dpi: u32,
     turned: &BTreeSet<usize>,
+    roster: &[Term],
     scratch: &Path,
 ) -> Result<Vec<Failure>, String> {
+    // People and households of the roster with two or more name words: found in any order on a
+    // line ("DOE, JANE"), as the edit finds them.
+    let names: Vec<Term> = roster.iter().filter(|t| runs(&t.text).len() >= 2).cloned().collect();
     let leak = |channel: &'static str, text: &str| -> Option<Failure> {
         if let Some(p) = found(text, probes) {
             return Some(Failure::new(channel, &p.kind, &p.text));
+        }
+        if let Some(t) = anonymize::roster_hits(&text_words(text), &names).first() {
+            return Some(Failure::new(channel, &t.kind, &t.text));
         }
         unreplaced(text, kinds, fakes, kept).map(|(kind, read)| Failure::new(channel, &kind, &read))
     };

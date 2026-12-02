@@ -499,10 +499,12 @@ pub fn detect_terms(words: &[PageWord], kinds: &[String], terms: &[Term]) -> Vec
     detect_all(words, kinds, terms).0.into_iter().collect()
 }
 
-/// The entries of a roster (a long list of names) whose whole text occurs in `words`, matched as
-/// whole terms are (case and punctuation ignored, a word hyphenated across a line joined).
+/// The entries of a roster (a long list of names) that occur in `words`: whole, as terms are
+/// matched (case and punctuation ignored, a word hyphenated across a line joined), or, for a
+/// person or household, as its name words on one line in any order (see [`name_on_line`]):
+/// "DOE, JANE", "Jane Q. Doe" and "PETROV IVAN" all find their entry.
 pub fn roster_hits<'a>(words: &[PageWord], roster: &'a [Term]) -> Vec<&'a Term> {
-    // Only entries whose every word is among the page's words are matched in full.
+    // Only entries whose every name word is among the page's words are matched in full.
     let mut have: std::collections::HashSet<String> = words.iter().map(|w| term_word(&w.text)).collect();
     for pair in words.windows(2) {
         if wraps(&pair[0], &pair[1]) {
@@ -513,10 +515,58 @@ pub fn roster_hits<'a>(words: &[PageWord], roster: &'a [Term]) -> Vec<&'a Term> 
         .iter()
         .filter(|t| {
             let tw: Vec<String> = t.text.split_whitespace().map(norm_word).filter(|w| !w.is_empty()).collect();
-            !tw.is_empty() && tw.iter().all(|w| have.contains(w))
+            let names = name_words(t);
+            (!tw.is_empty() && tw.iter().all(|w| have.contains(w)))
+                || (names.len() >= 2 && names.iter().all(|w| have.contains(w)))
         })
-        .filter(|t| !detect_terms(words, &[], &[Term::new(&t.text, &t.kind)]).is_empty())
+        .filter(|t| {
+            !detect_terms(words, &[], &[Term::new(&t.text, &t.kind)]).is_empty() || {
+                let names = name_words(t);
+                names.len() >= 2 && name_on_line(words, &names)
+            }
+        })
         .collect()
+}
+
+/// The name words of a person or household entry (normalised; titles, legal words and initials
+/// left out); none for other kinds.
+fn name_words(t: &Term) -> Vec<String> {
+    if !matches!(t.kind.as_str(), "person" | "household") {
+        return Vec::new();
+    }
+    let mut out: Vec<String> = Vec::new();
+    for w in t.text.split_whitespace() {
+        let n = norm_word(w);
+        if n.chars().count() >= 2 && !super::fake::is_kept_word(&n) && !out.contains(&n) {
+            out.push(n);
+        }
+    }
+    out
+}
+
+/// Whether all of `names` stand on one line of `words`, in any order, each written Capitalised or
+/// ALL CAPS, with at most two other words between them that are initials or punctuation.
+pub fn name_on_line(words: &[PageWord], names: &[String]) -> bool {
+    let initial = |w: &str| {
+        let core: Vec<char> = w.chars().filter(|c| c.is_alphanumeric()).collect();
+        core.is_empty() || (core.len() == 1 && core[0].is_alphabetic())
+    };
+    for start in 0..words.len() {
+        let mut seen: Vec<&String> = Vec::new();
+        let mut extra = 0;
+        for w in words.iter().skip(start).take_while(|w| w.line == words[start].line) {
+            let n = term_word(&w.text);
+            match names.iter().find(|x| **x == n) {
+                Some(x) if cased_ok(&w.text) && !seen.contains(&x) => seen.push(x),
+                _ if !seen.is_empty() && initial(&w.text) && extra < 2 => extra += 1,
+                _ => break,
+            }
+            if seen.len() == names.len() {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// The values the detectors find, each as the run of words one match covers ("(415)" "555-2671"
@@ -2331,6 +2381,12 @@ doc.save({}, "");
             None,
         );
         make_pdf(&dir.join("b.pdf"), &[(LETTER, 0, &line(700, "Smith and Sons hardware, Main Street"))], None);
+        // Names written surname first, with a middle initial, in capitals.
+        let variants = line(720, "Owner: DOE, JANE")
+            + &line(690, "Joint owner Ivan K. Petrov")
+            + &line(660, "Account of PETROV IVAN")
+            + &line(630, "Signed Doe, Jane and Jane Q. Doe");
+        make_pdf(&dir.join("d.pdf"), &[(LETTER, 0, &variants)], None);
         let scan = dir.with_extension("scan.pdf");
         make_pdf(&scan, &[(LETTER, 0, &line(700, "Beneficiary Maria Gonzalez of record"))], None);
         let img = dir.join("c");
@@ -2344,7 +2400,7 @@ doc.save({}, "");
         let roster = dir.with_extension("roster.json");
         let mut names: Vec<String> =
             (0..2000).map(|i| format!("{{\"text\": \"Name{i} Person{i}\", \"type\": \"person\"}}")).collect();
-        for n in ["Robert Whitfield", "Maria Gonzalez", "Jane Smith"] {
+        for n in ["Robert Whitfield", "Maria Gonzalez", "Jane Smith", "Jane Doe", "Ivan Petrov"] {
             names.push(format!("{{\"text\": \"{n}\", \"type\": \"person\"}}"));
         }
         std::fs::write(&roster, format!("{{\"terms\": [{}]}}", names.join(", "))).unwrap();
@@ -2352,11 +2408,30 @@ doc.save({}, "");
         let opts = Options { dpi: 150, roster: Some(roster), ..Options::default() };
         let report = anonymize(&dir, &out, &opts).await.unwrap();
         let found: Vec<Option<usize>> = report.docs.iter().map(|d| d.roster).collect();
-        assert_eq!(found, [Some(1), Some(0), Some(1)], "{report:?}");
+        assert_eq!(found, [Some(1), Some(0), Some(1), Some(2)], "{report:?}");
         assert!(report.docs.iter().all(|d| d.verified == Some(true)), "{report:?}");
-        assert_no_leak(&report, &out, &["Whitfield", "Gonzalez", "Maria"]).await;
+        assert_no_leak(&report, &out, &["Whitfield", "Gonzalez", "Maria", "Jane", "Doe", "Ivan", "Petrov"]).await;
         let b = everything(&out.join("doc-0002.pdf")).await;
         assert!(has_word(&b, "Smith"), "a single word of a roster name is not replaced where the name is not");
+    }
+
+    #[test]
+    fn roster_names_are_found_in_any_order_and_with_initials() {
+        let roster =
+            [Term::new("Jane Doe", "person"), Term::new("Ivan Petrov", "person"), Term::new("Mary Major", "person")];
+        let hits = |text: &str| -> Vec<String> {
+            let words: Vec<PageWord> = text.split_whitespace().map(w).collect();
+            roster_hits(&words, &roster).iter().map(|t| t.text.clone()).collect()
+        };
+        for text in ["Owner: DOE, JANE", "Doe, Jane", "Jane Q. Doe", "jane doe", "JANE  DOE"] {
+            assert_eq!(hits(text), ["Jane Doe"], "{text}");
+        }
+        for text in ["Ivan K. Petrov", "PETROV IVAN", "Petrov, Ivan K."] {
+            assert_eq!(hits(text), ["Ivan Petrov"], "{text}");
+        }
+        for text in ["Jane met the Doe family", "Mary and the Major", "doe, jane", "Jane X Y Z Doe"] {
+            assert!(hits(text).is_empty(), "{text}");
+        }
     }
 
     #[test]
