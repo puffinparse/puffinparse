@@ -717,7 +717,10 @@ async fn open_viewer(cfg: &Config, args: &Map<String, Value>) -> Result<ToolOutp
 }
 
 async fn anonymize_dataset(cfg: &Config, args: &Map<String, Value>) -> Result<ToolOutput, String> {
-    let a = Args::new(args, &["dataset", "out", "mode", "terms", "terms_file", "update", "kinds", "dpi"])?;
+    let a = Args::new(
+        args,
+        &["dataset", "out", "mode", "terms", "terms_file", "update", "kinds", "dpi", "debug", "concurrency"],
+    )?;
     let dataset = local_path(cfg, &a.required_string("dataset")?)?;
     let out = writable_path(cfg, &a.required_string("out")?)?;
     let mode = match a.string("mode")?.as_deref() {
@@ -736,6 +739,8 @@ async fn anonymize_dataset(cfg: &Config, args: &Map<String, Value>) -> Result<To
         mode,
         terms_file,
         update: a.bool("update")?.unwrap_or(false),
+        debug: a.bool("debug")?.unwrap_or(false),
+        concurrency: a.count("concurrency", 0, 1024)?,
     };
     let report = anonymize::anonymize(&dataset, &out, &opts).await?;
     // The report counts values by kind; it never contains a real value (nor a fake one).
@@ -984,7 +989,9 @@ pub(crate) fn definitions(features: Features) -> Vec<Value> {
                 "update": { "type": "boolean", "description": "Redo an earlier replace run into the same out folder with the same fakes (after adding terms you found)." },
                 "kinds": { "type": "array", "items": { "type": "string", "enum": anonymize::ALL_KINDS },
                     "description": "Patterns to detect (default email, phone, card, iban, ssn, account)." },
-                "dpi": { "type": "integer", "minimum": 72, "maximum": 400, "description": "Rendering resolution for scans (default 150)." }
+                "dpi": { "type": "integer", "minimum": 72, "maximum": 400, "description": "Rendering resolution for scans (default 150)." },
+                "debug": { "type": "boolean", "description": "Keep each copy that fails the final check, with what failed in it, in the output's private .puffinparse-anonymize/debug/ folder for the user to inspect (never share that folder, never send it to a provider)." },
+                "concurrency": { "type": "integer", "minimum": 1, "description": "Documents to work on at once (default: half the CPU cores, at most the number of cores)." }
             }, "required": ["dataset", "out"] }),
             &writes_local,
         ),

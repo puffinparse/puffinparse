@@ -13,11 +13,13 @@
 //! names, companies and addresses as `terms`) before calling the copy anonymous.
 
 use super::dataset::{self, DatasetDoc};
-use super::{fake, replace};
+use super::{fake, replace, verify};
+use futures::{FutureExt, StreamExt};
 use puffinparse_core::{self as core, DocumentRequest};
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 /// Detected by default. `date` and `id` (long letter-and-digit codes) are opt-in: on invoices
 /// and forms they are usually the content being tested, not personal data.
@@ -52,6 +54,11 @@ pub struct Options {
     /// Re-use an earlier replace run's output folder and key: the same real values get the same
     /// fakes, and the folder is rewritten.
     pub update: bool,
+    /// Keep each copy that failed the final check, with what failed, in the output's private
+    /// state folder (`.puffinparse-anonymize/debug/`), for its owner to inspect.
+    pub debug: bool,
+    /// Documents worked on at once; 0: half the machine's cores.
+    pub concurrency: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Default)]
@@ -76,6 +83,10 @@ pub struct DocReport {
     /// Why there is no copy. Never contains a real value or the original file name.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub skipped: Option<String>,
+    /// A copy that failed the final check: where each readable value was found, its kind and its
+    /// shape (counts of digits and words), never the value.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub failures: Vec<verify::Failure>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1132,6 +1143,41 @@ pub(super) async fn flatten(
     std::fs::write(dest, write_pdf(&flat, dpi)).map_err(|e| format!("cannot write {}: {e}", dest.display()))
 }
 
+/// Why a document has no copy (never a real value), and for a copy that failed the final check,
+/// what failed in it.
+struct DocFailure {
+    message: String,
+    failures: Vec<verify::Failure>,
+}
+
+impl From<String> for DocFailure {
+    fn from(message: String) -> Self {
+        Self { message, failures: Vec::new() }
+    }
+}
+
+/// How many documents are worked on at once: `requested`, or half the machine's cores by
+/// default, at least one and at most the number of cores.
+pub fn concurrency(requested: usize) -> usize {
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+    if requested == 0 {
+        (cores / 2).max(1)
+    } else {
+        requested.clamp(1, cores)
+    }
+}
+
+/// Whether a PDF is encrypted with a password it cannot be opened without (one that opens with an
+/// empty password is read like any other). Asked of poppler's `pdfinfo` up front, so such a
+/// document is skipped before any work instead of failing deep inside a tool.
+pub(super) async fn pdf_needs_password(path: &Path) -> bool {
+    let cmd = std::env::var("PDFINFO_CMD").unwrap_or_else(|_| "pdfinfo".into());
+    match tokio::process::Command::new(&cmd).arg(path).output().await {
+        Ok(out) => !out.status.success() && String::from_utf8_lossy(&out.stderr).to_lowercase().contains("password"),
+        Err(_) => false,
+    }
+}
+
 async fn anonymize_doc(
     root: &Path,
     dest: &Path,
@@ -1213,7 +1259,7 @@ pub async fn anonymize(dataset_path: &Path, out: &Path, opts: &Options) -> Resul
         }
         terms
     };
-    let mut faker = match opts.mode {
+    let faker = match opts.mode {
         Mode::Replace => {
             let mut f = fake::Faker::new(replace::key(&out_root, opts.update)?);
             // Every term of the run, so no fake is ever one of their real name words.
@@ -1225,7 +1271,7 @@ pub async fn anonymize(dataset_path: &Path, out: &Path, opts: &Options) -> Resul
             if opts.update {
                 f.load_state(replace::load_faker_state(&out_root));
             }
-            Some(f)
+            Some(Mutex::new(f))
         }
         Mode::Redact => None,
     };
@@ -1233,39 +1279,78 @@ pub async fn anonymize(dataset_path: &Path, out: &Path, opts: &Options) -> Resul
     let mut names = if opts.update { load_documents(&out_root) } else { BTreeMap::new() };
     neutral_ids(&ds.docs, &mut names);
     replace::write_private(&out_root.join(replace::STATE_DIR).join(DOCUMENTS_FILE), &names)?;
+    // Documents are independent: several are worked on at once (each mostly waits on Tesseract,
+    // MuPDF and poppler). The fakes are shared behind a lock, so every real value still gets one
+    // fake across the run; results are put back in document order.
+    let workers = concurrency(opts.concurrency);
+    let jobs: Vec<_> = ds
+        .docs
+        .iter()
+        .enumerate()
+        .map(|(i, doc)| {
+            let id = names.get(&doc.id).cloned().unwrap_or_else(|| "doc".into());
+            let name = format!("{id}.pdf");
+            let dest = out_root.join(&name);
+            let terms = doc_terms(&doc.id);
+            let (kinds, faker, root) = (&kinds, &faker, &ds.root);
+            async move {
+                let path = root.join(&doc.id);
+                if doc.kind == "pdf" && pdf_needs_password(&path).await {
+                    let e = DocFailure::from("encrypted: the PDF needs a password to open".to_string());
+                    return (i, (id, dest, Err(e), Vec::new()));
+                }
+                let mut rows = Vec::new();
+                let result = match faker {
+                    None => anonymize_doc(root, &dest, doc, kinds, &terms, dpi)
+                        .await
+                        .map(|(pages, redactions)| DocReport {
+                            id: id.clone(),
+                            output: Some(name.clone()),
+                            pages,
+                            redactions,
+                            ..Default::default()
+                        })
+                        .map_err(DocFailure::from),
+                    Some(faker) => {
+                        let terms = replace::expand(&terms);
+                        let job = replace::Job { kinds, terms: &terms, dpi, debug: opts.debug };
+                        match replace::replace_doc(root, &dest, doc, &job, faker).await {
+                            Ok(r) => {
+                                rows = r
+                                    .mapping
+                                    .iter()
+                                    .map(|(k, real, f)| (doc.id.clone(), k.clone(), real.clone(), f.clone()))
+                                    .collect();
+                                Ok(DocReport {
+                                    id: id.clone(),
+                                    output: Some(name.clone()),
+                                    pages: r.pages,
+                                    redactions: r.counts,
+                                    route: Some(r.route.to_string()),
+                                    answers: Some(r.answers),
+                                    verified: Some(true),
+                                    ..Default::default()
+                                })
+                            }
+                            Err(e) => Err(DocFailure { message: e.message, failures: e.failures }),
+                        }
+                    }
+                };
+                (i, (id, dest, result, rows))
+            }
+            .boxed()
+        })
+        .collect();
+    let mut results: Vec<_> = futures::stream::iter(jobs).buffer_unordered(workers).collect().await;
+    results.sort_by_key(|(i, _)| *i);
     let mut docs = Vec::new();
     let mut totals: BTreeMap<String, usize> = BTreeMap::new();
     let mut mapping: Vec<(String, String, String, String)> = Vec::new();
     let mut written = std::collections::BTreeSet::new();
-    for doc in &ds.docs {
-        let id = names.get(&doc.id).cloned().unwrap_or_else(|| "doc".into());
-        let name = format!("{id}.pdf");
-        let dest = out_root.join(&name);
-        let terms = doc_terms(&doc.id);
-        let result = match faker.as_mut() {
-            None => anonymize_doc(&ds.root, &dest, doc, &kinds, &terms, dpi).await.map(|(pages, redactions)| {
-                DocReport { id: id.clone(), output: Some(name.clone()), pages, redactions, ..Default::default() }
-            }),
-            Some(faker) => {
-                let terms = replace::expand(&terms);
-                let job = replace::Job { kinds: &kinds, terms: &terms, dpi };
-                replace::replace_doc(&ds.root, &dest, doc, &job, faker).await.map(|r| {
-                    mapping.extend(
-                        r.mapping.iter().map(|(k, real, f)| (doc.id.clone(), k.clone(), real.clone(), f.clone())),
-                    );
-                    DocReport {
-                        id: id.clone(),
-                        output: Some(name.clone()),
-                        pages: r.pages,
-                        redactions: r.counts,
-                        route: Some(r.route.to_string()),
-                        answers: Some(r.answers),
-                        verified: Some(true),
-                        skipped: None,
-                    }
-                })
-            }
-        };
+    let mut stop = None;
+    for (i, (id, dest, result, rows)) in results {
+        let doc = &ds.docs[i];
+        mapping.extend(rows);
         match result {
             Ok(r) => {
                 for (k, n) in &r.redactions {
@@ -1279,29 +1364,44 @@ pub async fn anonymize(dataset_path: &Path, out: &Path, opts: &Options) -> Resul
                 // No copy may stay behind for a document that failed, even one from an earlier run.
                 let _ = std::fs::remove_file(&dest);
                 let _ = std::fs::remove_file(format!("{}.answers.json", dest.display()));
-                // A missing engine fails every document the same way: stop at the first.
-                if e.contains("needs Tesseract") || e.contains("install poppler") || e.contains("mupdf-tools") {
-                    // An update that stops here must not leave the earlier run's copies, made
-                    // before any newly added term, next to the new ones.
-                    if opts.update {
-                        remove_stale(&out_root, &written);
-                    }
-                    return Err(if opts.mode == Mode::Replace && e.contains("mupdf-tools") {
-                        format!("{e}. Or use mode redact (black boxes, image-only copies), which does not need MuPDF.")
-                    } else {
-                        e
-                    });
+                let m = &e.message;
+                // A missing engine fails every document the same way: stop.
+                if m.contains("needs Tesseract") || m.contains("install poppler") || m.contains("mupdf-tools") {
+                    stop.get_or_insert_with(|| m.clone());
+                    continue;
                 }
-                let verified = e.starts_with(replace::VERIFY_FAILED).then_some(false);
-                let skipped = neutral_error(&e, &ds.root, doc, &id);
-                docs.push(DocReport { id: id.clone(), skipped: Some(skipped), verified, ..Default::default() })
+                let verified = m.starts_with(replace::VERIFY_FAILED).then_some(false);
+                let skipped = neutral_error(m, &ds.root, doc, &id);
+                docs.push(DocReport {
+                    id: id.clone(),
+                    skipped: Some(skipped),
+                    verified,
+                    failures: e.failures,
+                    ..Default::default()
+                })
             }
         }
+    }
+    if let Some(e) = stop {
+        // An update that stops here must not leave the earlier run's copies, made before any
+        // newly added term, next to the new ones; nor any copy this run made.
+        for d in &written {
+            let _ = std::fs::remove_file(d);
+        }
+        if opts.update {
+            remove_stale(&out_root, &written);
+        }
+        return Err(if opts.mode == Mode::Replace && e.contains("mupdf-tools") {
+            format!("{e}. Or use mode redact (black boxes, image-only copies), which does not need MuPDF.")
+        } else {
+            e
+        });
     }
     if opts.update {
         remove_stale(&out_root, &written);
     }
-    if let Some(f) = &faker {
+    if let Some(f) = faker {
+        let f = f.into_inner().map_err(|_| "the fake values could not be saved".to_string())?;
         replace::write_mapping(&out_root, &mapping)?;
         replace::save_faker_state(&out_root, &f.state())?;
     }
@@ -1675,7 +1775,7 @@ doc.save({}, "");
         let terms_path = dir.with_extension("terms.json");
         std::fs::write(&terms_path, terms).unwrap();
         let out = dir.with_extension("out");
-        let opts = Options { dpi: 150, terms_file: Some(terms_path), ..Options::default() };
+        let opts = Options { dpi: 150, terms_file: Some(terms_path), concurrency: 4, ..Options::default() };
         let report = anonymize(&dir, &out, &opts).await.unwrap();
         (report, out)
     }
@@ -1746,9 +1846,105 @@ doc.save({}, "");
         assert_eq!(route(4).as_deref(), Some("scan"), "a turned page goes through OCR");
         assert_eq!(route(3).as_deref(), Some("scan"), "turned text goes through OCR");
         assert!(report.docs.iter().all(|d| d.verified == Some(true)), "{report:?}");
+        // Worked on at once, the documents still share one fake per real value, and the report
+        // lists them in document order.
+        let ids: Vec<&str> = report.docs.iter().map(|d| d.id.as_str()).collect();
+        assert_eq!(ids, ["doc-0001", "doc-0002", "doc-0003", "doc-0004", "doc-0005"]);
+        let mapping: Vec<serde_json::Value> =
+            serde_json::from_str(&std::fs::read_to_string(out.join(replace::STATE_DIR).join("mapping.json")).unwrap())
+                .unwrap();
+        let fakes: std::collections::BTreeSet<&str> =
+            mapping.iter().filter(|m| m["real"] == "Jane Doe").map(|m| m["fake"].as_str().unwrap()).collect();
+        assert_eq!(fakes.len(), 1, "{mapping:?}");
         // Amounts next to cue words stay as they are.
         let copy = everything(&out.join("doc-0001.pdf")).await;
         assert!(has_word(&copy, "250000.00") && has_word(&copy, "99.00"), "{copy}");
+    }
+
+    /// A statement's amount columns side by side are not phone numbers, a ten-digit number MuPDF
+    /// splits into two words (poppler reads one) is still replaced in the text layer, and a form's
+    /// margin text printed sideways (no value in it) is left as it is: all keep the text layer.
+    #[tokio::test]
+    async fn statements_and_forms_keep_their_text_layer() {
+        if !have_engines() {
+            return;
+        }
+        let mut table = line(720, "Account holder: Jane Doe") + &line(700, "Phone (415) 555-2671");
+        for (k, row) in [
+            ["2025", "15,234", "1,234.56", "789.00", "12,345.67"],
+            ["2024", "8,812", "102.50", "4,551.20", "903,214.88"],
+            ["2023", "120,415", "88.25", "12.00", "7,415.33"],
+        ]
+        .iter()
+        .enumerate()
+        {
+            for (c, v) in row.iter().enumerate() {
+                table += &format!("BT /F1 10 Tf {} {} Td ({v}) Tj ET\n", 72 + 90 * c, 670 - 14 * k as i32);
+            }
+        }
+        let split =
+            line(700, "Contact sheet") + "BT /F1 12 Tf 72 670 Td (Reference phone ) Tj [(41555) -180 (52671)] TJ ET\n";
+        let form = line(720, "Form 1040 Individual Income Tax Return")
+            + &line(690, "Name Jane Doe")
+            + "BT /F1 7 Tf 0 1 -1 0 30 200 Tm (For Paperwork Reduction Act Notice, see separate instructions. Cat. No. 11320B) Tj ET\n";
+        let docs = vec![
+            ("form.pdf", vec![(LETTER, 0, form)], None),
+            ("split.pdf", vec![(LETTER, 0, split)], None),
+            ("statement.pdf", vec![(LETTER, 0, table)], None),
+        ];
+        let (report, out) = replace_run(&docs, r#"{"terms": [{"text": "Jane Doe", "type": "person"}]}"#).await;
+        for d in &report.docs {
+            assert_eq!((d.route.as_deref(), d.verified), (Some("text"), Some(true)), "{report:?}");
+        }
+        assert_no_leak(&report, &out, &["Jane", "Doe", "555-2671", "4155552671", "52671"]).await;
+        let statement = everything(&out.join("doc-0003.pdf")).await;
+        for kept in ["15,234", "1,234.56", "789.00", "12,345.67", "903,214.88", "120,415"] {
+            assert!(has_word(&statement, kept), "{kept} was changed");
+        }
+        let form = everything(&out.join("doc-0001.pdf")).await;
+        assert!(has_word(&form, "11320B"), "the margin text stays");
+    }
+
+    /// A PDF that needs a password is skipped before any work; one that opens with an empty
+    /// password is read and its copy written without encryption.
+    #[tokio::test]
+    async fn encrypted_pdfs_are_skipped_or_decrypted() {
+        if !have_engines() {
+            return;
+        }
+        let dir = crate::eval::dataset::tempdir("encrypted");
+        let plain = dir.with_extension("plain.pdf");
+        make_pdf(&plain, &[(LETTER, 0, &line(700, "Policy for Jane Doe, phone (415) 555-2671"))], None);
+        for (name, user) in [("locked.pdf", "user-secret"), ("open.pdf", "")] {
+            let r = std::process::Command::new(crate::eval::stext::mutool_cmd())
+                .args(["clean", "-E", "aes-256", "-O", "owner-secret", "-U", user])
+                .arg(&plain)
+                .arg(dir.join(name))
+                .output()
+                .unwrap();
+            assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+        }
+        assert!(pdf_needs_password(&dir.join("locked.pdf")).await);
+        assert!(!pdf_needs_password(&dir.join("open.pdf")).await);
+        let terms = dir.with_extension("terms.json");
+        std::fs::write(&terms, r#"{"terms": [{"text": "Jane Doe", "type": "person"}]}"#).unwrap();
+        let out = dir.with_extension("out");
+        let report =
+            anonymize(&dir, &out, &Options { dpi: 150, terms_file: Some(terms), ..Options::default() }).await.unwrap();
+        let locked = &report.docs[0];
+        assert_eq!(locked.skipped.as_deref(), Some("encrypted: the PDF needs a password to open"), "{report:?}");
+        assert_eq!((report.docs[1].route.as_deref(), report.docs[1].verified), (Some("text"), Some(true)));
+        assert_no_leak(&report, &out, &["Jane", "Doe", "555-2671"]).await;
+        let copy = std::fs::read(out.join("doc-0002.pdf")).unwrap();
+        assert!(!String::from_utf8_lossy(&copy).contains("/Encrypt"), "the copy is not encrypted");
+    }
+
+    #[test]
+    fn works_on_half_the_cores_by_default() {
+        let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+        assert_eq!(concurrency(0), (cores / 2).max(1));
+        assert_eq!(concurrency(1), 1);
+        assert_eq!(concurrency(10_000), cores);
     }
 
     #[tokio::test]
@@ -1811,7 +2007,7 @@ doc.save({}, "");
 var font = doc.addSimpleFont(new Font("Helvetica"), "Latin");
 var image = doc.addImage(new Image({}));
 var res = doc.addObject({{ Font: {{ F1: font }}, XObject: {{ Im0: image }} }});
-var c = "BT /F1 14 Tf 72 700 Td (Statement for Jane Doe) Tj ET\nBT /F1 14 Tf 72 670 Td (Invoice total 1234.56) Tj ET\nq 200 0 0 40 72 560 cm /Im0 Do Q\n";
+var c = "BT /F1 14 Tf 72 700 Td (Statement for Jane Doe) Tj ET\nBT /F1 14 Tf 72 670 Td (Invoice total 1234.56) Tj ET\nBT /F1 14 Tf 72 640 Td (Reference ) Tj [(41555) -140 (52671)] TJ ET\nq 200 0 0 40 72 560 cm /Im0 Do Q\n";
 doc.insertPage(-1, doc.addPage([0, 0, 612, 792], 0, res, c));
 doc.save({}, "");
 "#,
@@ -1828,7 +2024,9 @@ doc.save({}, "");
         let report =
             anonymize(&dir, &out, &Options { dpi: 150, terms_file: Some(terms), ..Options::default() }).await.unwrap();
         assert_eq!(report.docs[0].route.as_deref(), Some("scan"), "{report:?}");
-        assert_no_leak(&report, &out, &["Jane", "Doe"]).await;
+        // The text layer holds the number as one word, OCR reads it as two ("41555 52671"): the
+        // redo by OCR still replaces it, with the fake the text layer's reading got.
+        assert_no_leak(&report, &out, &["Jane", "Doe", "4155552671", "52671"]).await;
     }
 
     /// A PNG from 8-bit grey pixels: with a 256-entry grey palette (colour type 3), or grey and

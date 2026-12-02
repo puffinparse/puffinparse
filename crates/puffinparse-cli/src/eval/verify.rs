@@ -27,15 +27,54 @@
 
 use super::anonymize::{self, cased_ok, Term};
 use super::{fake, stext};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 /// One thing that must not be readable in a copy: its letters and digits, lowercased.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Probe {
-    compact: String,
+    pub compact: String,
     /// A single name word: found only where written Capitalised or ALL CAPS.
-    cased: bool,
+    pub cased: bool,
+    /// The kind of value or term it comes from, and its text as given (for the edit, which
+    /// replaces what the check would find, and for the private debug details; never reported).
+    pub kind: String,
+    pub text: String,
+}
+
+/// Why a copy failed the check: where, which kind of value, and its shape (counts of digits and
+/// words), never the value. `text` is the value itself, kept only for the private debug folder.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Failure {
+    pub channel: &'static str,
+    pub kind: String,
+    pub shape: String,
+    #[serde(skip)]
+    pub text: String,
+}
+
+impl Failure {
+    fn new(channel: &'static str, kind: &str, text: &str) -> Self {
+        Self { channel, kind: kind.to_string(), shape: shape(text), text: text.to_string() }
+    }
+
+    /// `text layer: phone, 10 digits, 3 words`.
+    pub fn describe(&self) -> String {
+        format!("{}: {}, {}", self.channel, self.kind, self.shape)
+    }
+}
+
+/// A value-free description of a value: how many digits (when it is mostly digits) and words.
+pub fn shape(text: &str) -> String {
+    let words = text.split_whitespace().count().max(1);
+    let alnum = text.chars().filter(|c| c.is_alphanumeric()).count();
+    let digits = text.chars().filter(char::is_ascii_digit).count();
+    let w = if words == 1 { "1 word".to_string() } else { format!("{words} words") };
+    if digits > 0 && digits * 2 >= alnum {
+        format!("{digits} digits, {w}")
+    } else {
+        w
+    }
 }
 
 /// Runs of letters and digits: what word boundaries cut a text into.
@@ -58,17 +97,21 @@ fn distinctive(word: &str) -> bool {
 /// What to look for in a copy: the real values replaced in it (`(kind, real)`) and the terms
 /// given for it.
 pub fn probes(values: &[(String, String)], terms: &[Term]) -> Vec<Probe> {
-    let mut out = BTreeSet::new();
-    let mut add = |text: &str, cased: bool| {
+    let mut out: BTreeMap<(String, bool), (String, String)> = BTreeMap::new();
+    let mut add = |text: &str, kind: &str, cased: bool| {
         let c = compact(text);
         if c.chars().count() >= 2 {
-            out.insert(Probe { compact: c, cased });
+            out.entry((c, cased)).or_insert_with(|| (kind.to_string(), text.to_string()));
         }
     };
-    let named = |text: &str, kind: &str, cased: bool, add: &mut dyn FnMut(&str, bool)| {
+    let named = |text: &str, kind: &str, cased: bool, add: &mut dyn FnMut(&str, &str, bool)| {
         let words: Vec<&str> = text.split_whitespace().collect();
         let single = runs(text).len() == 1;
-        add(text, cased || (single && matches!(kind, "person" | "household") && text.chars().any(char::is_alphabetic)));
+        add(
+            text,
+            kind,
+            cased || (single && matches!(kind, "person" | "household") && text.chars().any(char::is_alphabetic)),
+        );
         if single {
             return;
         }
@@ -78,7 +121,7 @@ pub fn probes(values: &[(String, String)], terms: &[Term]) -> Vec<Probe> {
                 for w in &words {
                     for r in runs(w) {
                         if distinctive(r) && r.chars().any(char::is_alphabetic) {
-                            add(r, true);
+                            add(r, kind, true);
                         }
                     }
                 }
@@ -90,7 +133,7 @@ pub fn probes(values: &[(String, String)], terms: &[Term]) -> Vec<Probe> {
                 let cores: Vec<String> = words.iter().map(|w| runs(w).concat()).collect();
                 for pair in cores.windows(2) {
                     if distinctive(&pair[0]) && distinctive(&pair[1]) {
-                        add(&format!("{} {}", pair[0], pair[1]), false);
+                        add(&format!("{} {}", pair[0], pair[1]), kind, false);
                     }
                 }
             }
@@ -104,15 +147,15 @@ pub fn probes(values: &[(String, String)], terms: &[Term]) -> Vec<Probe> {
     for t in terms {
         named(&t.text, &t.kind, t.cased, &mut add);
     }
-    out.into_iter().collect()
+    out.into_iter().map(|((compact, cased), (kind, text))| Probe { compact, cased, kind, text }).collect()
 }
 
-/// Whether any probe is readable in `text`, on word boundaries: a probe matches whole runs of
+/// The first probe readable in `text`, on word boundaries: a probe matches whole runs of
 /// letters and digits, possibly several in a row ("Jane Doe", "524-8061", "5248061").
-pub fn found(text: &str, probes: &[Probe]) -> bool {
+pub fn found<'a>(text: &str, probes: &'a [Probe]) -> Option<&'a Probe> {
     let hay = runs(text);
     let lower: Vec<String> = hay.iter().map(|r| r.to_lowercase()).collect();
-    probes.iter().any(|p| {
+    probes.iter().find(|p| {
         (0..hay.len()).any(|i| {
             if p.cased && !cased_ok(hay[i]) {
                 return false;
@@ -144,7 +187,7 @@ async fn run(cmd: &str, args: &[&std::ffi::OsStr], hint: &str) -> Result<std::pr
 const POPPLER_HINT: &str = "install poppler: `brew install poppler` or `apt install poppler-utils`";
 
 /// The copy's text layer as poppler reads it, over an area far larger than any page.
-async fn text_layer(copy: &Path) -> Result<String, String> {
+pub(super) async fn text_layer(copy: &Path) -> Result<String, String> {
     let cmd = std::env::var("PDFTOTEXT_CMD").unwrap_or_else(|_| "pdftotext".into());
     let mut args: Vec<&std::ffi::OsStr> =
         ["-q", "-raw", "-x", "-50000", "-y", "-50000", "-W", "200000", "-H", "200000"]
@@ -374,16 +417,40 @@ async fn metadata(copy: &Path, scratch: &Path) -> Result<String, String> {
 /// and account numbers), part of a single word the edit read and `kept` as it was (never a run of
 /// kept words: a phone number split over two lines in one extraction is one line in another) (a case number
 /// "D-307-CV-2011-02942" that another extractor splits so that it looks like a phone number).
-/// Each value is compared whole, as the run of words the detectors join into it, never word by
-/// word: "212 867 2024" is one phone number, however common its groups are on the page. This
+/// Each value is compared whole, as the run of words one match of the detectors covers, never
+/// word by word ("212 867 2024" is one phone number, however common its groups are on the page)
+/// and never joined to the next match (fakes side by side in a page's text are each a fake). This
 /// catches personal data the edit never saw: text MuPDF does not extract (clipped, broken
 /// encodings) or values inside an image.
-pub fn unreplaced(text: &str, kinds: &[String], fakes: &[String], kept: &[String]) -> bool {
+pub fn unreplaced(text: &str, kinds: &[String], fakes: &[String], kept: &[String]) -> Option<(String, String)> {
     if kinds.is_empty() {
-        return false;
+        return None;
     }
-    let words: Vec<anonymize::PageWord> = text
-        .lines()
+    let words = text_words(text);
+    let fakes: Vec<String> = fakes.iter().map(|f| compact(f)).collect();
+    let kept: Vec<String> = kept.iter().map(|f| compact(f)).collect();
+    // Each match of the detectors is one value: (kind, compact, words as read).
+    let values: Vec<(String, String, String)> = anonymize::detect_runs(&words, kinds, &[])
+        .into_iter()
+        .map(|(run, kind)| {
+            let c: String = run.iter().map(|&i| compact(&words[i].text)).collect();
+            let read: Vec<&str> = run.iter().map(|&i| words[i].text.as_str()).collect();
+            (kind, c, read.join(" "))
+        })
+        .collect();
+    values
+        .into_iter()
+        .find(|(kind, v, _)| {
+            let weak = matches!(kind.as_str(), "phone" | "account");
+            let n = v.chars().count();
+            n >= 2 && !like_fake(v, &fakes) && !(weak && kept.iter().any(|k| k.contains(v.as_str())))
+        })
+        .map(|(kind, _, read)| (kind, read))
+}
+
+/// A text as words, one line of words per line of text (no boxes).
+pub fn text_words(text: &str) -> Vec<anonymize::PageWord> {
+    text.lines()
         .enumerate()
         .flat_map(|(line, l)| {
             l.split_whitespace().map(move |t| anonymize::PageWord {
@@ -392,27 +459,16 @@ pub fn unreplaced(text: &str, kinds: &[String], fakes: &[String], kept: &[String
                 line,
             })
         })
-        .collect();
-    let fakes: Vec<String> = fakes.iter().map(|f| compact(f)).collect();
-    let kept: Vec<String> = kept.iter().map(|f| compact(f)).collect();
-    // Consecutive hits of one kind on one line are one value.
-    let mut values: Vec<(String, String)> = Vec::new();
-    let mut last: Option<usize> = None;
-    for (i, kind) in anonymize::detect_terms(&words, kinds, &[]) {
-        let joins = last.is_some_and(|l| l + 1 == i && words[l].line == words[i].line)
-            && values.last().is_some_and(|(k, _)| *k == kind);
-        let c = compact(&words[i].text);
-        match values.last_mut() {
-            Some((_, v)) if joins => v.push_str(&c),
-            _ => values.push((kind, c)),
-        }
-        last = Some(i);
-    }
-    values.iter().any(|(kind, v)| {
-        let weak = matches!(kind.as_str(), "phone" | "account");
-        let n = v.chars().count();
-        n >= 2 && !like_fake(v, &fakes) && !(weak && kept.iter().any(|k| k.contains(v.as_str())))
-    })
+        .collect()
+}
+
+/// A text layer as the check reads it from MuPDF: one line of words per page.
+pub fn stext_text(pages: &[stext::Page]) -> String {
+    pages
+        .iter()
+        .map(|p| p.words.iter().map(stext::Word::text).collect::<Vec<_>>().join(" "))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// Whether a compact value is part of one of the (compact) `fakes`, or a fake as OCR misread it:
@@ -437,9 +493,9 @@ pub fn edit_distance(a: &str, b: &str) -> usize {
     prev[b.len()]
 }
 
-/// Check a copy: the channels in which any probe, or any personal data of the `kinds` that is
-/// not one of its `fakes` or `kept` words (see [`unreplaced`]), is still readable (empty when the
-/// copy is clean).
+/// Check a copy: what is still readable in it, per channel (empty when the copy is clean): any
+/// probe, or any personal data of the `kinds` that is not one of its `fakes` or `kept` words (see
+/// [`unreplaced`]).
 #[allow(clippy::too_many_arguments)]
 pub async fn check(
     copy: &Path,
@@ -450,29 +506,24 @@ pub async fn check(
     dpi: u32,
     turned: &BTreeSet<usize>,
     scratch: &Path,
-) -> Result<Vec<&'static str>, String> {
-    let leaks = |text: &str| found(text, probes) || unreplaced(text, kinds, fakes, kept);
+) -> Result<Vec<Failure>, String> {
+    let leak = |channel: &'static str, text: &str| -> Option<Failure> {
+        if let Some(p) = found(text, probes) {
+            return Some(Failure::new(channel, &p.kind, &p.text));
+        }
+        unreplaced(text, kinds, fakes, kept).map(|(kind, read)| Failure::new(channel, &kind, &read))
+    };
     let mut failed = Vec::new();
-    if leaks(&text_layer(copy).await?) {
-        failed.push("text layer");
-    }
+    failed.extend(leak("text layer", &text_layer(copy).await?));
     let layer = stext::read(copy, scratch).await?;
-    let st: String = layer
-        .iter()
-        .map(|p| p.words.iter().map(stext::Word::text).collect::<Vec<_>>().join(" "))
-        .collect::<Vec<_>>()
-        .join("\n");
-    if leaks(&st) {
-        failed.push("stext");
-    }
-    if leaks(&metadata(copy, scratch).await?) {
-        failed.push("metadata");
-    }
+    failed.extend(leak("stext", &stext_text(&layer)));
+    failed.extend(leak("metadata", &metadata(copy, scratch).await?));
     // Turned renders are searched for the replaced values only: read sideways or upside down,
     // a fake can look like some other number ("6882-6628" upside down reads "8299-2889").
     let (upright, sideways) = ocr(copy, dpi, turned, scratch).await?;
-    if leaks(&upright) || found(&sideways, probes) {
-        failed.push("rendered page");
+    match leak("rendered page", &upright) {
+        Some(f) => failed.push(f),
+        None => failed.extend(found(&sideways, probes).map(|p| Failure::new("rendered page", &p.kind, &p.text))),
     }
     Ok(failed)
 }
@@ -485,21 +536,29 @@ mod tests {
         Term::new(text, kind)
     }
 
+    fn found_(text: &str, probes: &[Probe]) -> bool {
+        found(text, probes).is_some()
+    }
+
+    fn unreplaced_(text: &str, kinds: &[String], fakes: &[String], kept: &[String]) -> bool {
+        unreplaced(text, kinds, fakes, kept).is_some()
+    }
+
     #[test]
     fn probes_match_whole_words_in_any_spacing() {
         let p = probes(
             &[("phone".into(), "(575) 524-8061".into()), ("person".into(), "Jane Wu".into())],
             &[t("Jane Wu", "person"), t("Blue Heron Capital", "firm")],
         );
-        assert!(found("Call 575 524 8061 today", &p));
-        assert!(found("call (575)524-8061", &p));
-        assert!(found("Signed: WU, JANE", &p), "a single name word in capitals");
-        assert!(found("Mr. Wu's file", &p));
-        assert!(!found("the wu-tang clan", &p), "a lowercase single name word is not the name");
-        assert!(!found("Wuhan and Janet", &p), "never inside a longer word");
-        assert!(found("BLUE HERON fund", &p), "two adjacent words of a firm");
-        assert!(!found("a blue sky over Heron Lake", &p), "one common word alone is not the firm");
-        assert!(!found("call 575 555 0123", &p));
+        assert!(found_("Call 575 524 8061 today", &p));
+        assert!(found_("call (575)524-8061", &p));
+        assert!(found_("Signed: WU, JANE", &p), "a single name word in capitals");
+        assert!(found_("Mr. Wu's file", &p));
+        assert!(!found_("the wu-tang clan", &p), "a lowercase single name word is not the name");
+        assert!(!found_("Wuhan and Janet", &p), "never inside a longer word");
+        assert!(found_("BLUE HERON fund", &p), "two adjacent words of a firm");
+        assert!(!found_("a blue sky over Heron Lake", &p), "one common word alone is not the firm");
+        assert!(!found_("call 575 555 0123", &p));
     }
 
     #[test]
@@ -508,28 +567,38 @@ mod tests {
         let fakes = ["951-40-5924".to_string(), "(415) 555-0145".to_string(), "amos.orr@example.com".to_string()];
         let none: [String; 0] = [];
         let clean = "SSN 951-40-5924 phone (415) 555-0145\nmail amos.orr@example.com total 1,234.56";
-        assert!(!unreplaced(clean, &kinds, &fakes, &none));
-        assert!(unreplaced("SSN 987-65-4321", &kinds, &fakes, &none));
-        assert!(unreplaced("write to bob@corp.com", &kinds, &fakes, &none));
-        assert!(unreplaced("call (415) 555-2671", &kinds, &fakes, &none));
-        assert!(unreplaced("Account 88412093", &kinds, &fakes, &none));
-        assert!(!unreplaced("SSN 987-65-4321", &[], &fakes, &none));
+        assert!(!unreplaced_(clean, &kinds, &fakes, &none));
+        assert!(unreplaced_("SSN 987-65-4321", &kinds, &fakes, &none));
+        assert!(unreplaced_("write to bob@corp.com", &kinds, &fakes, &none));
+        assert!(unreplaced_("call (415) 555-2671", &kinds, &fakes, &none));
+        assert!(unreplaced_("Account 88412093", &kinds, &fakes, &none));
+        assert!(!unreplaced_("SSN 987-65-4321", &[], &fakes, &none));
         // A number the edit read and kept is not a leak however another extractor splits it.
         let kept = ["D-307-CV-2011-02942".to_string(), "$1,867.50".to_string(), "2024.".to_string()];
-        assert!(!unreplaced("Case D-307-CV -2011-02942", &kinds, &fakes, &kept));
+        assert!(!unreplaced_("Case D-307-CV -2011-02942", &kinds, &fakes, &kept));
         // A value is compared whole: groups found elsewhere on the page do not excuse it.
-        assert!(unreplaced("Call 212 867 2024", &kinds, &["(212) 555-0199".to_string()], &kept));
+        assert!(unreplaced_("Call 212 867 2024", &kinds, &["(212) 555-0199".to_string()], &kept));
         // A phone number the edit read as two lines ("(415) 867" / "2671") is not excused.
         let split = ["(415)".to_string(), "867".to_string(), "2671".to_string()];
-        assert!(unreplaced("Call us at (415) 867 2671", &kinds, &fakes, &split));
+        assert!(unreplaced_("Call us at (415) 867 2671", &kinds, &fakes, &split));
         // A fake OCR misread (a digit dropped, a bracket added) is still the fake; a real number
         // in the same area code is not.
         let phone = ["(575) 555-0169".to_string(), "0882315811323".to_string()];
-        assert!(!unreplaced("call (575) 555-069", &kinds, &phone, &none));
-        assert!(!unreplaced("block (0882318811323;", &kinds, &phone, &none));
-        assert!(unreplaced("call (575) 524-8061", &kinds, &phone, &none));
+        assert!(!unreplaced_("call (575) 555-069", &kinds, &phone, &none));
+        assert!(!unreplaced_("block (0882318811323;", &kinds, &phone, &none));
+        assert!(unreplaced_("call (575) 524-8061", &kinds, &phone, &none));
+        // Fakes side by side (as MuPDF lists text drawn in one stream) are each a fake; a real
+        // value next to a fake is still found, and the failure names its kind and shape only.
+        let emails = ["alan.cole@example.com".to_string(), "alma.bell@example.com".to_string()];
+        assert!(!unreplaced_("alan.cole@example.com alma.bell@example.com", &kinds, &emails, &none));
+        let two = ["(415) 555-0114".to_string(), "(212) 555-0187".to_string()];
+        assert!(!unreplaced_("(415) 555-0114 (212) 555-0187", &kinds, &two, &none));
+        let hit = unreplaced("(415) 555-0114 (212) 867-5309", &kinds, &two, &none).unwrap();
+        assert_eq!(hit, ("phone".to_string(), "(212) 867-5309".to_string()));
+        assert_eq!(shape(&hit.1), "10 digits, 2 words");
+        assert_eq!(shape("Jane Doe"), "2 words");
         // Strong patterns are never excused by a kept word that contains them.
-        assert!(unreplaced("SSN 987-65-4321", &kinds, &fakes, &["Ref987654321000".to_string()]));
+        assert!(unreplaced_("SSN 987-65-4321", &kinds, &fakes, &["Ref987654321000".to_string()]));
     }
 
     #[test]

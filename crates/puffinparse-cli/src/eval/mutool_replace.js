@@ -139,5 +139,6 @@ function cleanResources(res, depth) {
 }
 for (var q = 0; q < doc.countPages(); q++) cleanResources(doc.findPage(q).get("Resources"), 0);
 // garbage=4 drops the objects the redaction orphaned, so no removed text survives in the file.
-doc.save(outPath, "garbage=4,compress,sanitize");
+// encrypt=no: a PDF that opened with an empty password is written without its encryption.
+doc.save(outPath, "garbage=4,compress,sanitize,encrypt=no");
 print(JSON.stringify({ replaced: done }));

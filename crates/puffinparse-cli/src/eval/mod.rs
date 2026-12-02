@@ -181,6 +181,13 @@ pub struct AnonymizeArgs {
     /// Rendering resolution for PDF pages.
     #[arg(long, default_value_t = 150)]
     dpi: u32,
+    /// Keep each copy that fails the final check, with what failed in it, in the output's private
+    /// `.puffinparse-anonymize/debug/` folder (never share that folder).
+    #[arg(long)]
+    debug: bool,
+    /// Documents to work on at once (default: half the CPU cores; at most the number of cores).
+    #[arg(long, default_value_t = 0)]
+    concurrency: usize,
 }
 
 pub async fn run(cmd: EvalCommand) -> Result<()> {
@@ -277,6 +284,8 @@ pub async fn run(cmd: EvalCommand) -> Result<()> {
                 mode: if a.mode == "redact" { anonymize::Mode::Redact } else { anonymize::Mode::Replace },
                 terms_file: a.terms_file,
                 update: a.update,
+                debug: a.debug,
+                concurrency: a.concurrency,
             };
             let report = anonymize::anonymize(&a.dataset, &a.out, &opts).await.map_err(|e| anyhow!(e))?;
             println!("{}", serde_json::to_string_pretty(&report)?);
