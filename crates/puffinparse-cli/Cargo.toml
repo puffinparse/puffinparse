@@ -41,5 +41,7 @@ uuid = { workspace = true }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["full"] }
+# Writes palette and interlaced PNGs for the anonymizer's image tests.
+flate2 = "1"
 # Loopback mocks of a provider API and a gateway for the MCP and eval tests.
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "multipart", "query", "tokio"] }

@@ -22,6 +22,57 @@ Python package `puffinparse` share a single version. Entries before the rename s
 
 ### Fixed
 
+- `eval anonymize --mode replace`: a statement's amount columns side by side ("2025 15,234",
+  "1,234.56 789.00") are no longer read as phone numbers. A phone number is now a North American
+  number in any common grouping (`(415) 555-2671`, `415 555-2671`, `415 5552671`, `4155552671`,
+  with or without a leading `1`), a seven-digit local number written with `-` or `.`, or an
+  international one written with `+`; never a word with a thousands comma or cents, at most four
+  words; cards need a card grouping (two dates side by side are not a
+  card), and an account number may be printed in groups after its cue word ("Account 1234 5678").
+- The text-layer edit now finds values in the same texts the final check reads (poppler's text
+  layer, MuPDF's text and their different word splits) and replaces a known value wherever the
+  words spell it, so a number MuPDF splits into two words or a name the extractors join no longer
+  fails the copy. A redo by OCR is given the values the text layer held and replaces them however
+  OCR splits them, with the same fakes.
+- Text that does not run left to right (a tax form's margin notes) sends a PDF through OCR only when
+  it holds a value or a term; otherwise the text layer is kept.
+- A document no longer fails with "no fake ... value different from the original could be made": a
+  value no usual fake exists for (kept words only, initials, many emails of one length) gets a
+  generic fake of the same shape, still never equal to it and never another value's fake.
+- PNGs with transparency, a palette, interlacing or 16 bits, and CMYK JPEGs, are decoded and written
+  again instead of refused.
+- A PDF that needs a password is reported as skipped (`encrypted`) before any work; one that opens
+  with an empty password is read, and its copy is written without encryption.
+- Fakes side by side in MuPDF's text are no longer joined by the check into one unknown value.
+- More real values are found, by the edit and the check alike: SSNs without dashes ("123 45 6789",
+  or nine digits after an SSN or taxpayer-id cue), phone numbers with `/`, a dash after the bracket
+  or spaced dashes, national numbers without `+` ("020 7946 0958", "0044 20 7946 0959"), any 7 to
+  15 digits after a phone cue word, values with a label glued on ("SSN:123-45-6789",
+  "Acct#88412093"; the label stays), and en dashes or soft hyphens in place of hyphens.
+- Roster names are also found surname first, in capitals or with a middle initial ("DOE, JANE",
+  "Jane Q. Doe", "PETROV IVAN").
+- `--update` keeps a copy only when the same build of the program made it and none of its fakes
+  has since become a real value or name word of the run.
+- The check searches every stream of a copy, binary ones included, for the known values of at
+  least five letters and digits; JPEGs on the text route keep only what decoding needs (no ICC
+  profile, thumbnail or bytes after the end), and an inline JPEG with metadata sends the document
+  through OCR.
+- Employer identification numbers (`dd-ddddddd`, or nine digits after an EIN cue) are found under
+  the `ssn` kind; "Social Security Number" written out is an SSN cue; "A/C# 23456789",
+  "Acct.No.12345678" and "Tel.4155552673" are read; ids after "Policy No.", "Member ID", "Claim
+  number" and similar cues are replaced under the `account` kind. A value OCR split where the page
+  has no space keeps its grouping in a scan copy.
+- The text route rebuilds page and image dictionaries from the keys a viewer needs (a private key
+  holding a name goes), cuts image data after the last pixel row, and rewrites a JPEG's JFIF and
+  Adobe headers to their standard form. The check reads every name object with its `#xx` escapes
+  decoded, and OCRs every embedded image at its own resolution ("embedded image"), so text drawn
+  too small for the page render sends the copy through OCR. "Group #G1234567" is read.
+- Docs: the formats pattern detection does not find (MBIs, licence and passport numbers, VINs,
+  student ids, medical record numbers, account numbers with letters, ids split by a space).
+- The text route removes a JPEG's EXIF, XMP, IPTC / Photoshop and comment segments (the image data
+  stays as it is), sends PDFs with JPEG 2000 images through OCR, and the check reads image
+  metadata, so a copy still carrying it fails.
+
 - `azure_openai`: each deployment is priced from its own base model, so an `eval run` comparing
   deployments of different models no longer prices them all as the one `AZURE_OPENAI_MODEL`.
   `AZURE_OPENAI_MODEL` also accepts `deployment=model` pairs (`Sol-Prod=gpt-6.1-sol,gpt-6-luna`; a
@@ -30,6 +81,23 @@ Python package `puffinparse` share a single version. Entries before the rename s
   `deployment=model` entry still wins. A malformed value is an `input` error on a call and when
   `eval run` plans; a per-page estimate shows the deployment as unpriced instead. See the amendment
   to ADR-29.
+
+### Added
+
+- `eval anonymize`: a failed document's report says what was still readable, as channel, kind and a
+  value-free shape (`failures`, e.g. `text layer: phone, 10 digits, 3 words`). `--debug` (MCP
+  `debug`) keeps a failed copy and its details in the private `.puffinparse-anonymize/debug/`
+  folder.
+- `eval anonymize --roster <file>` (MCP `roster`): a long list of names in the terms-file format;
+  each document gets the names that occur in it as terms, and the final check looks for every
+  roster name of two or more words in every copy. The report counts roster names per document and
+  now says that `verified` means none of the values and terms a copy was given is readable in it,
+  not that it is anonymous.
+- `eval anonymize --concurrency N` (MCP `concurrency`): documents are worked on concurrently,
+  by default half the CPU cores; fakes stay consistent and the report stays in document order.
+- `eval anonymize --update` keeps the verified copy of every document whose source file, terms,
+  kinds, mode, resolution, roster and tool version are unchanged (reported `unchanged`).
+- Docs: when to turn on the `date` and `id` kinds for financial documents.
 
 ## [0.2.0] - 2026-12-02
 

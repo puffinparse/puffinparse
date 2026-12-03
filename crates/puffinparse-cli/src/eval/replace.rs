@@ -28,6 +28,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 const SCRIPT: &str = include_str!("mutool_replace.js");
 const INSPECT: &str = include_str!("mutool_inspect.js");
@@ -140,7 +141,7 @@ pub fn expand(terms: &[(String, String)]) -> Vec<Term> {
     out
 }
 
-// ---- grouping hits into values -------------------------------------------------------------------
+// ---- finding values on a page --------------------------------------------------------------------
 
 /// One run of consecutive detected words of the same kind.
 struct Value {
@@ -193,6 +194,262 @@ fn core_range(word: &str, first: bool, last: bool) -> (usize, usize) {
     (s, e)
 }
 
+/// A value found on a page, before its fake is chosen.
+struct Found {
+    kind: String,
+    real: String,
+    /// Per word: (word index, char range covered, the word's text in that range).
+    spans: Vec<(usize, (usize, usize), String)>,
+    /// Found by its letters and digits as a [`Known`] value rather than by the detectors: its
+    /// fake is spread over the words character by character.
+    located: bool,
+}
+
+/// The values of the detectors' matches (`runs`, see [`anonymize::detect_runs`]): each match of
+/// a pattern is one value; consecutive term words of one kind are joined into one (see
+/// [`group`]), so "WU, JANE" is one name.
+fn values_of(words: &[PageWord], runs: &[(Vec<usize>, String)]) -> Vec<Value> {
+    let is_term = |k: &str| anonymize::TERM_KINDS.contains(&k);
+    let mut term_hits: Vec<(usize, String)> =
+        runs.iter().filter(|(_, k)| is_term(k)).flat_map(|(r, k)| r.iter().map(move |i| (*i, k.clone()))).collect();
+    term_hits.sort_by_key(|(i, _)| *i);
+    let mut out = group(&term_hits, words);
+    out.extend(runs.iter().filter(|(_, k)| !is_term(k)).map(|(r, k)| Value { kind: k.clone(), words: r.clone() }));
+    out.sort_by_key(|v| v.words[0]);
+    out
+}
+
+/// The values found on a page, with their real text and the characters of each word they cover.
+fn detected(words: &[PageWord], values: Vec<Value>) -> Vec<Found> {
+    let mut out = Vec::new();
+    for v in values {
+        let n = v.words.len();
+        let spans: Vec<(usize, (usize, usize), String)> = v
+            .words
+            .iter()
+            .enumerate()
+            .map(|(k, &i)| {
+                let (mut s, e) = core_range(&words[i].text, k == 0, k + 1 == n);
+                // A label glued to a number stays ("SSN:" of "SSN:123-45-6789").
+                if k == 0 && !anonymize::TERM_KINDS.contains(&v.kind.as_str()) {
+                    s = s.max(anonymize::label_len(&words[i].text)).min(e);
+                }
+                (i, (s, e), words[i].text.chars().skip(s).take(e - s).collect())
+            })
+            .collect();
+        // Words joined by a hyphenated line break are one word of the value ("Whit-" "field").
+        let mut real = String::new();
+        for (k, (_, _, piece)) in spans.iter().enumerate() {
+            if k > 0 && anonymize::wraps(&words[v.words[k - 1]], &words[v.words[k]]) {
+                real = anonymize::unwrap_pair(&real, piece);
+            } else {
+                if k > 0 {
+                    real.push(' ');
+                }
+                real.push_str(piece);
+            }
+        }
+        out.push(Found { kind: v.kind, real, spans, located: false });
+    }
+    out
+}
+
+/// A value known before a page is read (found in another reading of the document, in an earlier
+/// attempt, or a term): found again on the page by its letters and digits, however the page's
+/// words split or join them ("12345678" read as "1234 5678", "Jane Doe" as "JaneDoe").
+#[derive(Debug, Clone)]
+pub struct Known {
+    pub kind: String,
+    pub real: String,
+    compact: String,
+    /// A single name word: found only where written Capitalised or ALL CAPS.
+    cased: bool,
+}
+
+impl Known {
+    pub fn new(kind: &str, real: &str) -> Self {
+        let compact = verify::compact(real);
+        let single = real.split(|c: char| !c.is_alphanumeric()).filter(|r| !r.is_empty()).count() == 1;
+        let cased = single && matches!(kind, "person" | "household") && real.chars().any(char::is_alphabetic);
+        Self { kind: kind.to_string(), real: real.trim().to_string(), compact, cased }
+    }
+}
+
+/// Every value to look for again: the `values` (kind, real) and what the final check looks for
+/// in the `terms` (whole terms, single name words, pairs of words of a firm or address), longest
+/// first, so the edit replaces whatever the check would find.
+pub fn known_values(values: &[(String, String)], terms: &[Term]) -> Vec<Known> {
+    let mut seen = BTreeSet::new();
+    let mut out: Vec<Known> = Vec::new();
+    let from_terms = verify::probes(&[], terms).into_iter().map(|p| Known {
+        kind: p.kind,
+        real: p.text,
+        compact: p.compact,
+        cased: p.cased,
+    });
+    for k in values.iter().map(|(kind, real)| Known::new(kind, real)).chain(from_terms) {
+        if k.compact.chars().count() >= 2 && seen.insert((k.compact.clone(), k.cased)) {
+            out.push(k);
+        }
+    }
+    out.sort_by_key(|k| std::cmp::Reverse(k.compact.chars().count()));
+    out
+}
+
+/// Where the `known` values are spelled on a page, in words not `taken`: the letters and digits
+/// of consecutive words (across word and line breaks, as [`verify::found`] reads them) that make
+/// up exactly one value, starting and ending on a word boundary or punctuation.
+fn locate(words: &[PageWord], known: &[Known], taken: &[bool]) -> Vec<Found> {
+    struct Run {
+        word: usize,
+        s: usize,
+        e: usize,
+        text: String,
+        lower: String,
+    }
+    // `None` stands for a taken word: no value runs across it.
+    let mut runs: Vec<Option<Run>> = Vec::new();
+    for (wi, w) in words.iter().enumerate() {
+        if taken.get(wi).copied().unwrap_or(false) {
+            runs.push(None);
+            continue;
+        }
+        let chars: Vec<char> = w.text.chars().collect();
+        let mut k = 0;
+        while k < chars.len() {
+            if !chars[k].is_alphanumeric() {
+                k += 1;
+                continue;
+            }
+            let s = k;
+            while k < chars.len() && chars[k].is_alphanumeric() {
+                k += 1;
+            }
+            let text: String = chars[s..k].iter().collect();
+            runs.push(Some(Run { word: wi, s, e: k, lower: text.to_lowercase(), text }));
+        }
+    }
+    let mut used = vec![false; runs.len()];
+    let mut out = Vec::new();
+    for kv in known {
+        let mut r = 0;
+        while r < runs.len() {
+            let start_ok = match &runs[r] {
+                Some(run) => !used[r] && (!kv.cased || anonymize::cased_ok(&run.text)),
+                None => false,
+            };
+            let mut end = None;
+            if start_ok {
+                let mut acc = String::new();
+                for (q, run) in runs.iter().enumerate().skip(r) {
+                    let Some(run) = run.as_ref().filter(|_| !used[q]) else { break };
+                    acc.push_str(&run.lower);
+                    if acc.len() >= kv.compact.len() || !kv.compact.starts_with(acc.as_str()) {
+                        if acc == kv.compact {
+                            end = Some(q);
+                        }
+                        break;
+                    }
+                }
+            }
+            let Some(end) = end else {
+                r += 1;
+                continue;
+            };
+            let mut spans: Vec<(usize, (usize, usize), String)> = Vec::new();
+            for run in runs[r..=end].iter().flatten() {
+                match spans.last_mut() {
+                    Some((w, (_, e), _)) if *w == run.word => *e = run.e,
+                    _ => spans.push((run.word, (run.s, run.e), String::new())),
+                }
+            }
+            for (w, (s, e), text) in &mut spans {
+                *text = words[*w].text.chars().skip(*s).take(*e - *s).collect();
+            }
+            used[r..=end].iter_mut().for_each(|u| *u = true);
+            out.push(Found { kind: kv.kind.clone(), real: kv.real.clone(), spans, located: true });
+            r = end + 1;
+        }
+    }
+    out
+}
+
+/// Everything to replace on a page: what the detectors and the terms find, then the `known`
+/// values wherever else they are spelled. `skip`: fakes already drawn (a repair pass), never
+/// replaced again.
+fn find_page(words: &[PageWord], job: &Job<'_>, known: &[Known], skip: &[String]) -> Vec<Found> {
+    let mut values = values_of(words, &anonymize::detect_runs(words, job.kinds, job.terms));
+    if !skip.is_empty() {
+        values.retain(|v| {
+            let c: String = v.words.iter().map(|&i| verify::compact(&words[i].text)).collect();
+            !verify::like_fake(&c, skip)
+        });
+    }
+    let mut taken = vec![false; words.len()];
+    for v in &values {
+        for &i in &v.words {
+            taken[i] = true;
+        }
+    }
+    let mut found = detected(words, values);
+    found.extend(locate(words, known, &taken));
+    found
+}
+
+/// The (kind, real) values the detectors and terms find in a text read line by line (a text
+/// layer as poppler or MuPDF gives it).
+pub fn values_in_text(text: &str, job: &Job<'_>) -> Vec<(String, String)> {
+    let words = verify::text_words(text);
+    let values = values_of(&words, &anonymize::detect_runs(&words, job.kinds, job.terms));
+    detected(&words, values)
+        .into_iter()
+        .filter(|f| f.real.chars().filter(|c| c.is_alphanumeric()).count() >= 2)
+        .map(|f| (f.kind, f.real))
+        .collect()
+}
+
+/// The fake's letters and digits written over a located value's own characters, word by word,
+/// keeping each word's punctuation and letter case ("1234 5678" becomes "9081 7263"); when the
+/// fake has a different number of letters and digits, the whole fake goes into the first word.
+fn spread(fake: &str, spans: &[(usize, (usize, usize), String)]) -> Vec<(usize, (usize, usize), String)> {
+    let need: usize = spans.iter().map(|(_, _, t)| t.chars().filter(|c| c.is_alphanumeric()).count()).sum();
+    let chars: Vec<char> = fake.chars().filter(|c| c.is_alphanumeric()).collect();
+    if chars.len() != need {
+        return spans
+            .iter()
+            .enumerate()
+            .map(|(k, (i, r, _))| (*i, *r, if k == 0 { fake.to_string() } else { String::new() }))
+            .collect();
+    }
+    let mut it = chars.into_iter();
+    spans
+        .iter()
+        .map(|(i, r, text)| {
+            let new: String = text
+                .chars()
+                .map(|c| {
+                    if !c.is_alphanumeric() {
+                        return c;
+                    }
+                    let f = it.next().unwrap_or(c);
+                    if c.is_uppercase() {
+                        f.to_uppercase().next().unwrap_or(f)
+                    } else if c.is_lowercase() {
+                        f.to_lowercase().next().unwrap_or(f)
+                    } else {
+                        f
+                    }
+                })
+                .collect();
+            (*i, *r, new)
+        })
+        .filter(|(i, r, new)| spans.iter().any(|(j, q, t)| j == i && q == r && t != new))
+        .collect()
+}
+
+/// One word's share of a replaced value: (word index, char range replaced, replacement text).
+type Part = (usize, (usize, usize), String);
+
 /// The real value's text, the fake for it, and each word's slice of the fake.
 #[derive(Clone)]
 struct Planned {
@@ -203,57 +460,48 @@ struct Planned {
     parts: Vec<(usize, (usize, usize), String)>,
 }
 
-fn plan_values(words: &[PageWord], hits: &[(usize, String)], faker: &mut Faker) -> Result<Vec<Planned>, String> {
+/// Fakes for the values found on a page.
+fn plan(found: Vec<Found>, faker: &Mutex<Faker>) -> Result<Vec<Planned>, String> {
+    let mut faker = faker.lock().map_err(|_| "the fake values could not be read".to_string())?;
     let mut out = Vec::new();
-    for v in group(hits, words) {
-        let n = v.words.len();
-        let ranges: Vec<(usize, usize)> =
-            v.words.iter().enumerate().map(|(k, &i)| core_range(&words[i].text, k == 0, k + 1 == n)).collect();
-        let pieces: Vec<String> = v
-            .words
-            .iter()
-            .zip(&ranges)
-            .map(|(&i, &(s, e))| words[i].text.chars().skip(s).take(e - s).collect())
-            .collect();
-        // Words joined by a hyphenated line break are one word of the value ("Whit-" "field").
-        let mut real = String::new();
-        for (k, piece) in pieces.iter().enumerate() {
-            if k > 0 && anonymize::wraps(&words[v.words[k - 1]], &words[v.words[k]]) {
-                real = anonymize::unwrap_pair(&real, piece);
-            } else {
-                if k > 0 {
-                    real.push(' ');
-                }
-                real.push_str(piece);
-            }
-        }
-        if real.chars().filter(|c| c.is_alphanumeric()).count() < 2 {
+    for f in found {
+        if f.real.chars().filter(|c| c.is_alphanumeric()).count() < 2 {
             continue;
         }
-        let fake = faker.fake(&v.kind, &real)?;
+        let fake = faker.fake(&f.kind, &f.real)?;
+        let n = f.spans.len();
         let tokens: Vec<&str> = fake.split(' ').collect();
-        let parts: Vec<_> = if tokens.len() == n && real.split(' ').count() == n {
+        let parts: Vec<_> = if f.located {
+            spread(&fake, &f.spans)
+        } else if tokens.len() == n && f.real.split(' ').count() == n {
             // Words the fake keeps as they are ("Family Trust", "LLC", "Suite") are left alone.
-            v.words
+            f.spans
                 .iter()
-                .zip(&ranges)
                 .zip(&tokens)
-                .zip(&pieces)
-                .filter(|(((_, _), t), piece)| **t != piece.as_str())
-                .map(|(((&i, &r), t), _)| (i, r, t.to_string()))
+                .filter(|((_, _, piece), t)| **t != piece.as_str())
+                .map(|((i, r, _), t)| (*i, *r, t.to_string()))
                 .collect()
         } else {
             // A different word count: the whole fake goes where the first word was.
-            v.words
+            f.spans
                 .iter()
-                .zip(&ranges)
                 .enumerate()
-                .map(|(k, (&i, &r))| (i, r, if k == 0 { fake.clone() } else { String::new() }))
+                .map(|(k, (i, r, _))| (*i, *r, if k == 0 { fake.clone() } else { String::new() }))
                 .collect()
         };
-        out.push(Planned { kind: v.kind, real, fake, parts });
+        // Drawn with a standard font: dash-like characters (a soft hyphen, an en dash) as "-".
+        let parts = parts.into_iter().map(|(i, r, t)| (i, r, anonymize::ascii_dashes(&t))).collect();
+        out.push(Planned { kind: f.kind, real: f.real, fake, parts });
     }
     Ok(out)
+}
+
+#[cfg(test)]
+fn plan_values(words: &[PageWord], hits: &[(usize, String)], faker: &mut Faker) -> Result<Vec<Planned>, String> {
+    let shared = Mutex::new(std::mem::replace(faker, Faker::new([0u8; 32])));
+    let out = plan(detected(words, group(hits, words)), &shared);
+    *faker = shared.into_inner().map_err(|_| "poisoned".to_string())?;
+    out
 }
 
 /// The page's words with every replaced part blanked out: what the copy holds besides the fakes.
@@ -331,10 +579,38 @@ pub struct Job<'a> {
     pub kinds: &'a [String],
     pub terms: &'a [Term],
     pub dpi: u32,
+    /// Keep a copy that failed the check in the private state folder (see [`keep_for_debug`]).
+    pub debug: bool,
+    /// The roster's entries for this document: those found in it become terms; the final check
+    /// looks for every entry of two or more words.
+    pub roster: &'a [Term],
+}
+
+impl Job<'_> {
+    /// The same job with other terms.
+    fn with_terms<'b>(&'b self, terms: &'b [Term]) -> Job<'b> {
+        Job { kinds: self.kinds, terms, dpi: self.dpi, debug: self.debug, roster: self.roster }
+    }
+}
+
+/// Roster entries found in `words` that are not terms yet, as terms (person and household names
+/// also word by word, see [`expand`]).
+fn roster_terms(words: &[PageWord], job: &Job<'_>) -> Vec<Term> {
+    let hits: Vec<(String, String)> = anonymize::roster_hits(words, job.roster)
+        .into_iter()
+        .filter(|t| !job.terms.iter().any(|have| have.text.eq_ignore_ascii_case(&t.text) && !have.cased))
+        .map(|t| (t.text.clone(), t.kind.clone()))
+        .collect();
+    expand(&hits)
+        .into_iter()
+        .filter(|t| !job.terms.iter().any(|have| have.text.eq_ignore_ascii_case(&t.text) && have.cased == t.cased))
+        .collect()
 }
 
 /// What one document's replacement produced.
 pub struct DocResult {
+    /// Roster entries found in the document.
+    pub roster: usize,
     pub pages: usize,
     pub counts: BTreeMap<String, usize>,
     pub route: &'static str,
@@ -351,6 +627,8 @@ struct Edited {
     remaining: String,
     /// Pages with text that does not run left to right (OCR'd in every direction by the check).
     turned: BTreeSet<usize>,
+    /// Roster entries found only by OCR, as terms (besides the job's).
+    extra_terms: Vec<Term>,
 }
 
 fn norm(s: &str) -> String {
@@ -402,6 +680,9 @@ fn tally(planned: &[Planned]) -> (BTreeMap<String, usize>, Mapping) {
 struct Inspection {
     #[serde(default)]
     ocg: bool,
+    /// JPEG 2000 images, and JPEGs behind another filter: their metadata cannot be removed.
+    #[serde(default)]
+    odd_images: usize,
     pages: Vec<PageInspection>,
 }
 
@@ -426,15 +707,26 @@ async fn mutool_run(script: &Path, args: &[&Path]) -> Result<std::process::Outpu
 }
 
 /// Why a PDF must go through the scan route, or `None` when its text layer can be edited: every
-/// page has a text layer, runs left to right, is not turned, has no invisible text (an OCR layer
-/// over a scan) and no image covering much of it, and the document has no optional layers. When
-/// in doubt, scan: a text-layer edit cannot touch what is only in the pixels.
-async fn scan_reason(src: &Path, pages: &[stext::Page], scratch: &Path) -> Result<Option<&'static str>, String> {
+/// page has a text layer, is not turned, has no invisible text (an OCR layer over a scan) and no
+/// image covering much of it, the document has no optional layers, and no text that does not run
+/// left to right holds a value or a term (such text, a form's margin notes say, is otherwise left
+/// as it is). When in doubt, scan: a text-layer edit cannot touch what is only in the pixels.
+async fn scan_reason(
+    src: &Path,
+    pages: &[stext::Page],
+    job: &Job<'_>,
+    known: &[Known],
+    scratch: &Path,
+) -> Result<Option<&'static str>, String> {
     if pages.is_empty() || pages.iter().any(|p| p.chars() < MIN_TEXT_CHARS) {
         return Ok(Some("a page has no text layer"));
     }
-    if pages.iter().any(|p| p.words.iter().any(|w| !w.horizontal())) {
-        return Ok(Some("text that does not run left to right"));
+    for page in pages.iter().filter(|p| p.words.iter().any(|w| !w.horizontal())) {
+        let refs: Vec<&stext::Word> = page.words.iter().collect();
+        let found = find_page(&stext_words(page, &refs), job, known, &[]);
+        if found.iter().flat_map(|f| &f.spans).any(|(i, _, _)| !page.words[*i].horizontal()) {
+            return Ok(Some("text that does not run left to right holds a value"));
+        }
     }
     let script = scratch.join("inspect.js");
     std::fs::write(&script, INSPECT).map_err(|e| e.to_string())?;
@@ -449,6 +741,10 @@ async fn scan_reason(src: &Path, pages: &[stext::Page], scratch: &Path) -> Resul
         Some("the PDF could not be inspected")
     } else if info.ocg {
         Some("optional layers")
+    } else if info.odd_images > 0 {
+        Some("an image whose metadata cannot be removed")
+    } else if verify::inline_jpeg_with_metadata(&verify::decompressed(src, scratch).await?) {
+        Some("an inline image with metadata")
     } else if info.pages.iter().any(|p| p.rotate.rem_euclid(360) != 0) {
         Some("a turned page")
     } else if info.pages.iter().any(|p| p.invisible > 0) {
@@ -479,13 +775,16 @@ fn stext_words(page: &stext::Page, words: &[&stext::Word]) -> Vec<PageWord> {
         .collect()
 }
 
-/// A digital PDF: edit the text layer in place with mutool.
+/// A digital PDF: edit the text layer in place with mutool. Besides what the detectors and terms
+/// find in MuPDF's words, every `known` value (among them what they find in the texts the final
+/// check reads) is replaced wherever MuPDF's words spell it.
 async fn text_pdf(
     src: &Path,
     dest: &Path,
     pages: &[stext::Page],
     job: &Job<'_>,
-    faker: &mut Faker,
+    known: &[Known],
+    faker: &Mutex<Faker>,
     scratch: &Path,
 ) -> Result<Edited, String> {
     let mut plan_pages = Vec::new();
@@ -494,14 +793,17 @@ async fn text_pdf(
     for (pi, page) in pages.iter().enumerate() {
         let refs: Vec<&stext::Word> = page.words.iter().collect();
         let pw = stext_words(page, &refs);
-        let hits = anonymize::detect_terms(&pw, job.kinds, job.terms);
-        let planned = plan_values(&pw, &hits, faker)?;
+        let planned = plan(find_page(&pw, job, known, &[]), faker)?;
         rest.push(remaining(&pw, &planned));
         let mut items = Vec::new();
         for p in &planned {
             for (wi, (s, e), text) in &p.parts {
                 let glyphs = &page.words[*wi].glyphs[*s..*e];
                 let (Some(first), Some(last)) = (glyphs.first(), glyphs.last()) else { continue };
+                if !page.words[*wi].horizontal() {
+                    // The route chose text only when turned text holds nothing to replace.
+                    return Err("a value in text that does not run left to right".into());
+                }
                 let (y0, y1) =
                     glyphs.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |a, g| (a.0.min(g.y0), a.1.max(g.y1)));
                 // Pull the box in a hair so a neighbouring character is never caught by it.
@@ -527,19 +829,28 @@ async fn text_pdf(
     // Always through mutool, even with nothing to replace: off-page text, annotations and
     // metadata go in every case.
     let script = scratch.join("replace.js");
-    let plan = scratch.join("plan.json");
+    let plan_file = scratch.join("plan.json");
     std::fs::write(&script, SCRIPT).map_err(|e| e.to_string())?;
-    std::fs::write(&plan, json!({ "pages": plan_pages }).to_string()).map_err(|e| e.to_string())?;
-    let out = mutool_run(&script, &[src, dest, &plan]).await?;
+    std::fs::write(&plan_file, json!({ "pages": plan_pages }).to_string()).map_err(|e| e.to_string())?;
+    let out = mutool_run(&script, &[src, dest, &plan_file]).await?;
     if !out.status.success() || !dest.exists() {
         return Err(format!("mutool run failed: {}", String::from_utf8_lossy(&out.stderr).trim()));
     }
-    Ok(Edited { pages: pages.len(), route: "text", planned: all, remaining: rest.join("\n"), turned: BTreeSet::new() })
+    Ok(Edited {
+        pages: pages.len(),
+        route: "text",
+        planned: all,
+        remaining: rest.join("\n"),
+        turned: BTreeSet::new(),
+        extra_terms: Vec::new(),
+    })
 }
 
 /// A scan (or an image, or a PDF whose text layer cannot be trusted): OCR word boxes, fakes drawn
 /// into white boxes, then flattened to pixels. Text of the PDF's own layer that does not run left
 /// to right (which OCR does not read) is found in that layer and replaced along its direction.
+/// The `known` values (what the text layer held, an earlier attempt's values, the terms) are
+/// replaced wherever OCR's words spell them, with the same fakes.
 ///
 /// `skip`: fakes already in `src` (a repair pass over a copy), never replaced again.
 #[allow(clippy::too_many_arguments)]
@@ -549,16 +860,36 @@ async fn scanned(
     dest: &Path,
     layer: &[stext::Page],
     job: &Job<'_>,
-    faker: &mut Faker,
+    known: &[Known],
+    faker: &Mutex<Faker>,
     scratch: &Path,
     skip: &[String],
 ) -> Result<Edited, String> {
     let (images, page_dpi) = anonymize::page_images(doc, src, scratch, job.dpi).await?;
+    let mut read = Vec::new();
+    for (file, img) in images {
+        read.push((anonymize::page_words(&file).await?, img));
+    }
+    // Roster entries OCR reads anywhere in the document are terms on every page.
+    let all_words: Vec<PageWord> = read.iter().flat_map(|(w, _)| w.iter().cloned()).collect();
+    let extra_terms = roster_terms(&all_words, job);
+    let doc_terms: Vec<Term> = job.terms.iter().chain(&extra_terms).cloned().collect();
+    let doc_job = job.with_terms(&doc_terms);
+    let job = &doc_job;
+    let known: Vec<Known> = if extra_terms.is_empty() {
+        known.to_vec()
+    } else {
+        let mut k = known.to_vec();
+        k.extend(known_values(&[], &extra_terms));
+        k.sort_by_key(|k| std::cmp::Reverse(k.compact.chars().count()));
+        k
+    };
+    let known = &known[..];
     let mut pages = Vec::new();
     let mut all = Vec::new();
     let mut rest = Vec::new();
     let mut turned = BTreeSet::new();
-    for (pi, (file, img)) in images.into_iter().enumerate() {
+    for (pi, (mut words, img)) in read.into_iter().enumerate() {
         // Text of the PDF's own layer that does not run left to right: replaced from the layer
         // below, so OCR's (often partial) reading of it is left out here.
         let page = layer.get(pi);
@@ -566,38 +897,36 @@ async fn scanned(
             page.map(|p| p.words.iter().filter(|w| !w.horizontal()).collect()).unwrap_or_default();
         let turned_boxes: Vec<core::BBox> =
             page.map(|p| stext_words(p, &turned_words)).unwrap_or_default().into_iter().map(|w| w.bbox).collect();
-        let mut words = anonymize::page_words(&file).await?;
         words.retain(|w| !turned_boxes.iter().any(|b| overlap(&w.bbox, b) > 0.3));
-        let mut hits = anonymize::detect_terms(&words, job.kinds, job.terms);
-        if !skip.is_empty() {
-            let keep: BTreeSet<usize> = group(&hits, &words)
-                .into_iter()
-                .filter(|v| {
-                    let c: String = v.words.iter().map(|&i| verify::compact(&words[i].text)).collect();
-                    !verify::like_fake(&c, skip)
-                })
-                .flat_map(|v| v.words)
-                .collect();
-            hits.retain(|(i, _)| keep.contains(i));
-        }
-        let planned = plan_values(&words, &hits, faker)?;
+        let planned = plan(find_page(&words, job, known, skip), faker)?;
         rest.push(remaining(&words, &planned));
         let mut marks = Vec::new();
         for p in &planned {
             // One size for the whole value, from the shapes of its original letters.
             let ems: Vec<f64> = p.parts.iter().map(|(wi, _, _)| em_of(&words[*wi])).collect();
             let em = median(&ems);
-            for (wi, (s, e), text) in &p.parts {
-                let w = &words[*wi];
+            // Words OCR split where the page shows no space ("88412093" read as "884 12093") are
+            // redrawn as one, so the fake keeps the original's grouping.
+            for run in unspaced_runs(&p.parts, &words, em, img.size()) {
+                let (first, last) = (run[0], run[run.len() - 1]);
                 // The whole OCR word box is repainted: put back the punctuation around the value
                 // ("Doe," and "Doe's" keep their comma and 's).
-                let chars: Vec<char> = w.text.chars().collect();
-                let before: String = chars[..*s].iter().collect();
-                let after: String = chars[*e..].iter().collect();
-                let descends = w.text.chars().any(|c| "gjpqy,;".contains(c));
-                let baseline = w.bbox.y1 - if descends { 0.21 * em } else { 0.0 };
+                let fw: Vec<char> = words[first.0].text.chars().collect();
+                let lw: Vec<char> = words[last.0].text.chars().collect();
+                let before: String = fw[..first.1 .0].iter().collect();
+                let after: String = lw[last.1 .1..].iter().collect();
+                let text: String = run.iter().map(|p| p.2.as_str()).collect();
+                let boxes: Vec<&core::BBox> = run.iter().map(|p| &words[p.0].bbox).collect();
+                let bbox = core::BBox {
+                    x0: boxes.iter().map(|b| b.x0).fold(f64::INFINITY, f64::min),
+                    y0: boxes.iter().map(|b| b.y0).fold(f64::INFINITY, f64::min),
+                    x1: boxes.iter().map(|b| b.x1).fold(f64::NEG_INFINITY, f64::max),
+                    y1: boxes.iter().map(|b| b.y1).fold(f64::NEG_INFINITY, f64::max),
+                };
+                let descends = run.iter().any(|p| words[p.0].text.chars().any(|c| "gjpqy,;".contains(c)));
+                let baseline = bbox.y1 - if descends { 0.21 * em } else { 0.0 };
                 marks.push(Mark {
-                    bbox: w.bbox,
+                    bbox,
                     text: Some(format!("{before}{text}{after}")),
                     em: Some(em),
                     baseline: Some(baseline),
@@ -610,8 +939,7 @@ async fn scanned(
             if !turned_words.is_empty() {
                 turned.insert(pi);
                 let pw = stext_words(page, &turned_words);
-                let hits = anonymize::detect_terms(&pw, job.kinds, job.terms);
-                let planned = plan_values(&pw, &hits, faker)?;
+                let planned = plan(find_page(&pw, job, known, &[]), faker)?;
                 rest.push(remaining(&pw, &planned));
                 let h = page.height.max(1.0) as f64;
                 let w = page.width.max(1.0) as f64;
@@ -643,7 +971,31 @@ async fn scanned(
         pages.push((img, marks));
     }
     anonymize::flatten(&pages, page_dpi, dest, scratch).await?;
-    Ok(Edited { pages: pages.len(), route: "scan", planned: all, remaining: rest.join("\n"), turned })
+    Ok(Edited { pages: pages.len(), route: "scan", planned: all, remaining: rest.join("\n"), turned, extra_terms })
+}
+
+/// A value's parts grouped into runs of words that stand on one line with no space between them
+/// on the page (less than a third of an em, `em` a share of the page height, the page `size` in
+/// pixels): OCR split them ("884" "12093"), so they are redrawn as one word.
+fn unspaced_runs<'a>(parts: &'a [Part], words: &[PageWord], em: f64, size: (u32, u32)) -> Vec<Vec<&'a Part>> {
+    let mut runs: Vec<Vec<&Part>> = Vec::new();
+    for part in parts {
+        let joins = runs.last().and_then(|r| r.last()).is_some_and(|last| {
+            let (a, b) = (&words[last.0], &words[part.0]);
+            let gap = (b.bbox.x0 - a.bbox.x1) * size.0 as f64;
+            part.0 == last.0 + 1 && a.line == b.line && gap < 0.3 * em * size.1 as f64
+        });
+        match runs.last_mut() {
+            Some(r) if joins => r.push(part),
+            _ => runs.push(vec![part]),
+        }
+    }
+    runs
+}
+
+/// The same document read as a PDF: a copy made of it is one, whatever the original was.
+fn as_pdf(doc: &DatasetDoc) -> DatasetDoc {
+    DatasetDoc { kind: "pdf".into(), ..doc.clone() }
 }
 
 /// The share of `a`'s area that lies inside `b`.
@@ -678,6 +1030,20 @@ fn median(v: &[f64]) -> f64 {
     v[v.len() / 2]
 }
 
+/// Why a document has no copy: a message without any real value, and for a copy that failed the
+/// final check, what failed (channel, kind, shape).
+#[derive(Debug, Clone)]
+pub struct DocError {
+    pub message: String,
+    pub failures: Vec<verify::Failure>,
+}
+
+impl From<String> for DocError {
+    fn from(message: String) -> Self {
+        Self { message, failures: Vec::new() }
+    }
+}
+
 /// Replace the personal data in one document, check the copy, and write `dest` and
 /// `dest.answers.json`. On any error, including a failed check, neither file is left behind.
 pub async fn replace_doc(
@@ -685,8 +1051,8 @@ pub async fn replace_doc(
     dest: &Path,
     doc: &DatasetDoc,
     job: &Job<'_>,
-    faker: &mut Faker,
-) -> Result<DocResult, String> {
+    faker: &Mutex<Faker>,
+) -> Result<DocResult, DocError> {
     let scratch = Scratch::new("replace")?;
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
@@ -699,37 +1065,66 @@ pub async fn replace_doc(
     result
 }
 
+/// The (kind, real) values the detectors and terms find in the two texts the final check reads
+/// from a PDF's own text layer: poppler's (over an area far larger than the page) and MuPDF's.
+fn layer_values(poppler: &str, layer: &[stext::Page], job: &Job<'_>) -> Vec<(String, String)> {
+    let mut out = values_in_text(poppler, job);
+    out.extend(values_in_text(&verify::stext_text(layer), job));
+    let mut seen = BTreeSet::new();
+    out.retain(|v| seen.insert(v.clone()));
+    out
+}
+
+fn reals(planned: &[Planned]) -> Vec<(String, String)> {
+    planned.iter().map(|p| (p.kind.clone(), p.real.clone())).collect()
+}
+
 async fn replace_checked(
     root: &Path,
     dest: &Path,
     doc: &DatasetDoc,
     job: &Job<'_>,
-    faker: &mut Faker,
+    faker: &Mutex<Faker>,
     scratch: &Path,
-) -> Result<DocResult, String> {
+) -> Result<DocResult, DocError> {
     let src = root.join(&doc.id);
     // The copy is written and checked in the private scratch folder and moved to `dest` only once
     // it passed, so an interrupted run never leaves an unchecked copy in the output.
     let ext = dest.extension().and_then(|e| e.to_str()).unwrap_or("pdf");
     let work = scratch.join(format!("checked-copy.{ext}"));
-    let layer = if doc.kind == "pdf" { stext::read(&src, scratch).await? } else { Vec::new() };
-    let text_route = doc.kind == "pdf" && scan_reason(&src, &layer, scratch).await?.is_none();
+    let pdf = doc.kind == "pdf";
+    let layer = if pdf { stext::read(&src, scratch).await? } else { Vec::new() };
+    let poppler = if pdf { verify::text_layer(&src).await? } else { String::new() };
+    // Roster entries in the original's own text layer become terms of this document.
+    let mut words = verify::text_words(&poppler);
+    words.extend(verify::text_words(&verify::stext_text(&layer)));
+    let doc_terms: Vec<Term> = job.terms.iter().cloned().chain(roster_terms(&words, job)).collect();
+    let doc_job = job.with_terms(&doc_terms);
+    let job = &doc_job;
+    // What the original's own text layer holds, as each of the check's readings of it finds it.
+    let from_layer = layer_values(&poppler, &layer, job);
+    let known = known_values(&from_layer, job.terms);
+    let text_route = doc.kind == "pdf" && scan_reason(&src, &layer, job, &known, scratch).await?.is_none();
     let mut edited = if text_route {
-        text_pdf(&src, &work, &layer, job, faker, scratch).await?
+        text_pdf(&src, &work, &layer, job, &known, faker, scratch).await?
     } else {
-        scanned(doc, &src, &work, &layer, job, faker, scratch, &[]).await?
+        scanned(doc, &src, &work, &layer, job, &known, faker, scratch, &[]).await?
     };
     // The final check: whatever the edit missed, a copy that still shows a real value is not kept.
     let mut earlier = Vec::new();
-    let mut failed = check(&edited, &earlier, &work, job, scratch).await?;
+    let mut failed = check(&edited, &earlier, &from_layer, &work, job, scratch).await?;
     if !failed.is_empty() && edited.route == "text" {
         // Still readable after a text-layer edit (in an image, say, or in text MuPDF does not
         // extract): redo it through OCR, which replaces what the pages show, and check again,
-        // still for every value the text layer held, even one OCR now misreads.
+        // still for every value the text layer held, even one OCR now misreads. OCR's words
+        // are searched for those values too, however it splits them.
         earlier = std::mem::take(&mut edited.planned);
+        let mut values = from_layer.clone();
+        values.extend(reals(&earlier));
+        let known = known_values(&values, job.terms);
         let _ = std::fs::remove_file(&work);
-        edited = scanned(doc, &src, &work, &layer, job, faker, scratch, &[]).await?;
-        failed = check(&edited, &earlier, &work, job, scratch).await?;
+        edited = scanned(doc, &src, &work, &layer, job, &known, faker, scratch, &[]).await?;
+        failed = check(&edited, &earlier, &from_layer, &work, job, scratch).await?;
     }
     if !failed.is_empty() && edited.route == "scan" {
         // OCR reads a page a little differently once fakes are drawn on it (a number that ran
@@ -739,7 +1134,13 @@ async fn replace_checked(
         let first = scratch.join(format!("first-pass.{ext}"));
         std::fs::rename(&work, &first).map_err(|e| e.to_string())?;
         let skip: Vec<String> = edited.planned.iter().map(|p| verify::compact(&p.fake)).collect();
-        let mut again = scanned(doc, &first, &work, &[], job, faker, scratch, &skip).await?;
+        let mut values = from_layer.clone();
+        values.extend(reals(&earlier));
+        values.extend(reals(&edited.planned));
+        let known = known_values(&values, job.terms);
+        // The first pass is a PDF of page images, whatever the original was (an image too).
+        let again_doc = as_pdf(doc);
+        let mut again = scanned(&again_doc, &first, &work, &[], job, &known, faker, scratch, &skip).await?;
         let _ = std::fs::remove_file(&first);
         let mut planned = std::mem::take(&mut edited.planned);
         // A fake OCR misread beyond the tolerance was replaced again: the new fake stands for the
@@ -764,39 +1165,89 @@ async fn replace_checked(
         planned.append(&mut again.planned);
         again.planned = planned;
         again.turned = std::mem::take(&mut edited.turned);
+        for t in std::mem::take(&mut edited.extra_terms) {
+            if !again.extra_terms.contains(&t) {
+                again.extra_terms.push(t);
+            }
+        }
         edited = again;
-        failed = check(&edited, &earlier, &work, job, scratch).await?;
+        failed = check(&edited, &earlier, &from_layer, &work, job, scratch).await?;
     }
     if !failed.is_empty() {
-        return Err(format!(
-            "{VERIFY_FAILED}: a replaced value is still readable in the copy ({}); the copy was removed",
-            failed.join(", ")
-        ));
+        if job.debug {
+            keep_for_debug(&work, dest, edited.route, &failed);
+        }
+        let what: Vec<String> = failed.iter().map(verify::Failure::describe).collect();
+        return Err(DocError {
+            message: format!(
+                "{VERIFY_FAILED}: a replaced value is still readable in the copy ({}); the copy was removed",
+                what.join("; ")
+            ),
+            failures: failed,
+        });
     }
     let _ = std::fs::remove_file(dest);
     if std::fs::rename(&work, dest).is_err() {
         std::fs::copy(&work, dest).map_err(|e| e.to_string())?;
     }
-    let answers = write_answers(dest, &edited.planned, &edited.remaining, job.terms)?;
+    let terms: Vec<Term> = job.terms.iter().chain(&edited.extra_terms).cloned().collect();
+    let answers = write_answers(dest, &edited.planned, &edited.remaining, &terms)?;
     let (counts, mapping) = tally(&edited.planned);
-    Ok(DocResult { pages: edited.pages, counts, route: edited.route, mapping, answers })
+    let roster = terms.iter().filter(|t| !t.cased && job.roster.iter().any(|r| r.text == t.text)).count();
+    Ok(DocResult { roster, pages: edited.pages, counts, route: edited.route, mapping, answers })
 }
 
-/// The channels of the final check in which a real value of this copy (or of an `earlier`
-/// attempt), a term, or any personal data the detectors still find is readable.
+/// With `--debug`, a copy that failed the check is kept in the output's private state folder
+/// (`.puffinparse-anonymize/debug/`, 0700) next to what failed in it, values included, for its
+/// owner to look at. That folder, like the rest of the state folder, must never be shared.
+fn keep_for_debug(work: &Path, dest: &Path, route: &str, failed: &[verify::Failure]) {
+    let (Some(out), Some(name)) = (dest.parent(), dest.file_name()) else { return };
+    let Ok(dir) = state_dir(out).map(|d| d.join("debug")) else { return };
+    if std::fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+    }
+    let copy = dir.join(name);
+    if let Ok(bytes) = std::fs::read(work) {
+        let _ = write_private_bytes(&copy, &bytes);
+    }
+    let details: Vec<serde_json::Value> = failed
+        .iter()
+        .map(|f| json!({ "channel": f.channel, "kind": f.kind, "shape": f.shape, "text": f.text }))
+        .collect();
+    let _ = write_private(
+        &PathBuf::from(format!("{}.failure.json", copy.display())),
+        &json!({ "route": route, "failures": details }),
+    );
+}
+
+/// What in this copy is still readable of a real value of this copy (or of an `earlier`
+/// attempt, or held by the original's text layer), a term, or any personal data the detectors
+/// still find.
 async fn check(
     edited: &Edited,
     earlier: &[Planned],
+    from_layer: &[(String, String)],
     copy: &Path,
     job: &Job<'_>,
     scratch: &Path,
-) -> Result<Vec<&'static str>, String> {
-    let values: Vec<(String, String)> =
-        edited.planned.iter().chain(earlier).map(|p| (p.kind.clone(), p.real.clone())).collect();
-    let probes = verify::probes(&values, job.terms);
+) -> Result<Vec<verify::Failure>, String> {
+    let mut values = reals(&edited.planned);
+    values.extend(reals(earlier));
+    values.extend(from_layer.iter().cloned());
+    let terms: Vec<Term> = job.terms.iter().chain(&edited.extra_terms).cloned().collect();
+    let mut probes = verify::probes(&values, &terms);
+    // Every roster entry of two or more words, found in this document or not.
+    probes.extend(verify::whole_probes(job.roster));
     let fakes: Vec<String> = edited.planned.iter().map(|p| p.fake.clone()).collect();
     let kept: Vec<String> = edited.remaining.split_whitespace().map(str::to_string).collect();
-    verify::check(copy, &probes, job.kinds, &fakes, &kept, job.dpi, &edited.turned, scratch).await
+    // Images keep their own resolution only in a text-route copy (a scan copy is its page renders).
+    let images = edited.route == "text";
+    verify::check(copy, &probes, job.kinds, &fakes, &kept, job.dpi, &edited.turned, job.roster, images, scratch).await
 }
 
 // ---- the key and the mapping ---------------------------------------------------------------------
@@ -808,6 +1259,10 @@ pub fn write_private(path: &Path, value: &impl Serialize) -> Result<(), String> 
 }
 
 fn write_private_text(path: &Path, body: &str) -> Result<(), String> {
+    write_private_bytes(path, body.as_bytes())
+}
+
+fn write_private_bytes(path: &Path, body: &[u8]) -> Result<(), String> {
     use std::io::Write;
     let mut o = std::fs::OpenOptions::new();
     o.write(true).create(true).truncate(true);
@@ -819,7 +1274,7 @@ fn write_private_text(path: &Path, body: &str) -> Result<(), String> {
         use std::os::unix::fs::PermissionsExt;
         let _ = f.set_permissions(std::fs::Permissions::from_mode(0o600));
     }
-    f.write_all(body.as_bytes()).map_err(|e| format!("cannot write {}: {e}", path.display()))
+    f.write_all(body).map_err(|e| format!("cannot write {}: {e}", path.display()))
 }
 
 /// The output's private state folder (0700 on unix): key, mapping, fakes handed out, and the
@@ -1032,6 +1487,139 @@ mod tests {
         // "estate" on the page does not hide the fake "Tate".
         let n = write_answers(&dest, &[planned("person", "Petrov", "Tate")], "real estate", &[]).unwrap();
         assert_eq!(n, 1);
+    }
+
+    fn job<'a>(kinds: &'a [String], terms: &'a [Term]) -> Job<'a> {
+        Job { kinds, terms, dpi: 150, debug: false, roster: &[] }
+    }
+
+    /// A value read whole in one text (a text layer) is found again in another reading's words
+    /// however they split or join it, and gets the same fake, spread over the words.
+    #[test]
+    fn known_values_are_found_however_words_split_them() {
+        let kinds: Vec<String> = ["phone", "account"].iter().map(|k| k.to_string()).collect();
+        let terms = expand(&[("Jane Doe".into(), "person".into())]);
+        let job = job(&kinds, &terms);
+        // What poppler reads: one ten-digit number and a name.
+        let from_layer = values_in_text("Reference phone 4155552671\nHolder JaneDoe", &job);
+        assert_eq!(from_layer, [("phone".to_string(), "4155552671".to_string())]);
+        let known = known_values(&from_layer, &terms);
+        // What MuPDF or OCR reads: the number in two words, the name in one, "Doe" alone.
+        let page = words("Reference no. 41555 52671\nHolder JaneDoe and Mr. Doe,\nthe doe-eyed deer");
+        let found = find_page(&page, &job, &known, &[]);
+        let got: Vec<(&str, &str, Vec<usize>)> =
+            found.iter().map(|f| (f.kind.as_str(), f.real.as_str(), f.spans.iter().map(|s| s.0).collect())).collect();
+        assert_eq!(
+            got,
+            [("person", "Doe", vec![8]), ("phone", "4155552671", vec![2, 3]), ("person", "Jane Doe", vec![5]),],
+            "the lowercase doe of doe-eyed is left"
+        );
+        let mut faker = Faker::new([5u8; 32]);
+        faker.register_terms(&[("Jane Doe".into(), "person".into())]);
+        let whole = faker.fake("phone", "4155552671").unwrap();
+        let faker = Mutex::new(faker);
+        let planned = plan(found, &faker).unwrap();
+        let phone = planned.iter().find(|p| p.kind == "phone").unwrap();
+        assert_eq!(phone.fake, whole, "the same fake as where it was read whole");
+        let drawn: String = phone.parts.iter().map(|(_, _, t)| t.as_str()).collect();
+        assert!(verify::compact(&whole).ends_with(&verify::compact(&drawn)), "{drawn} spells {whole}");
+        let name = planned.iter().find(|p| p.real == "Jane Doe").unwrap();
+        assert_eq!(name.parts.len(), 1);
+        assert_eq!(verify::compact(&name.parts[0].2), verify::compact(&name.fake), "JaneDoe -> one word");
+        // A value never runs into a word the detectors already took.
+        let page = words("Call 415 555 2671 4155552671");
+        let found = find_page(&page, &job, &known, &[]);
+        assert_eq!(found.len(), 2, "{:?}", found.iter().map(|f| &f.real).collect::<Vec<_>>());
+    }
+
+    /// A copy that failed is described by channel, kind and shape only; with debug, it is kept
+    /// in the private state folder with its values, for its owner.
+    #[test]
+    fn failures_are_reported_without_values_and_kept_privately_for_debug() {
+        let out = crate::eval::dataset::tempdir("debug");
+        let work = out.with_extension("work.pdf");
+        std::fs::write(&work, b"%PDF-1.4 copy").unwrap();
+        let failed = vec![verify::Failure {
+            channel: "text layer",
+            kind: "phone".into(),
+            shape: verify::shape("(212) 867-5309"),
+            text: "(212) 867-5309".into(),
+        }];
+        assert_eq!(failed[0].describe(), "text layer: phone, 10 digits, 2 words");
+        let report = serde_json::to_string(&failed).unwrap();
+        assert!(!report.contains("867") && report.contains("10 digits"), "{report}");
+        keep_for_debug(&work, &out.join("doc-0007.pdf"), "scan", &failed);
+        let dir = out.join(STATE_DIR).join("debug");
+        assert_eq!(std::fs::read(dir.join("doc-0007.pdf")).unwrap(), b"%PDF-1.4 copy");
+        let details = std::fs::read_to_string(dir.join("doc-0007.pdf.failure.json")).unwrap();
+        assert!(details.contains("(212) 867-5309") && details.contains("\"route\": \"scan\""), "{details}");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode(&dir), 0o700);
+            assert_eq!(mode(&dir.join("doc-0007.pdf")), 0o600);
+            assert_eq!(mode(&dir.join("doc-0007.pdf.failure.json")), 0o600);
+        }
+    }
+
+    /// Words OCR split where the page has no space are redrawn as one; a real space stays.
+    #[test]
+    fn a_value_split_by_ocr_is_redrawn_in_one_piece() {
+        let at = |text: &str, x0: f64, x1: f64| PageWord {
+            text: text.into(),
+            bbox: core::BBox { x0, y0: 0.1, x1, y1: 0.12 },
+            line: 0,
+        };
+        // A page of 1000 x 1000 pixels, an em of 20 pixels.
+        let words = [at("Acct#884", 0.1, 0.18), at("12093", 0.181, 0.23), at("5678", 0.26, 0.3)];
+        let parts: Vec<Part> = vec![(0, (5, 8), "913".into()), (1, (0, 5), "72030".into()), (2, (0, 4), "1111".into())];
+        let runs = unspaced_runs(&parts, &words, 0.02, (1000, 1000));
+        let shape: Vec<usize> = runs.iter().map(Vec::len).collect();
+        assert_eq!(shape, [2, 1], "joined where there is no space, apart where there is one");
+    }
+
+    /// The repair pass reads the first pass's copy, a PDF, at full resolution even when the
+    /// original document was an image.
+    #[tokio::test]
+    async fn the_repair_pass_reads_an_image_documents_copy_as_a_pdf() {
+        let have = |cmd: &str| std::process::Command::new(cmd).arg("-v").output().is_ok();
+        if !have("pdftoppm") || !have(&stext::mutool_cmd()) {
+            return;
+        }
+        let dir = crate::eval::dataset::tempdir("repair");
+        let png = dir.join("scan.png");
+        let js = dir.join("png.js");
+        std::fs::write(
+            &js,
+            format!(
+                "var d = new PDFDocument(); d.insertPage(-1, d.addPage([0, 0, 400, 200], 0, d.addObject({{}}), \"0.5 g 10 10 100 50 re f\")); \
+                 d.loadPage(0).toPixmap(Matrix.scale(3, 3), ColorSpace.DeviceRGB, false).saveAsPNG({});",
+                serde_json::to_string(&png.to_string_lossy()).unwrap()
+            ),
+        )
+        .unwrap();
+        let r = std::process::Command::new(stext::mutool_cmd()).arg("run").arg(&js).output().unwrap();
+        assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+        let doc = DatasetDoc {
+            id: "scan.png".into(),
+            kind: "png".into(),
+            bytes: 0,
+            pages: Some(1),
+            truth: None,
+            answers: None,
+        };
+        let scratch = dir.join("s");
+        std::fs::create_dir_all(&scratch).unwrap();
+        let (pages, dpi) = anonymize::page_images(&doc, &png, &scratch, 150).await.unwrap();
+        let width = pages[0].1.size().0;
+        let copy = dir.join("first-pass.pdf");
+        let marked: Vec<_> = pages.into_iter().map(|(_, img)| (img, Vec::new())).collect();
+        anonymize::flatten(&marked, dpi, &copy, &scratch).await.unwrap();
+        let again = dir.join("s2");
+        std::fs::create_dir_all(&again).unwrap();
+        let (pages, _) = anonymize::page_images(&as_pdf(&doc), &copy, &again, 150).await.unwrap();
+        assert_eq!(pages[0].1.size().0, width, "the same resolution as the first pass");
     }
 
     #[test]

@@ -121,6 +121,137 @@ for (var p = 0; p < doc.countPages(); p++) {
   pageObj.put("Contents", arr);
 }
 
+// JPEG images are kept byte for byte, and so would be everything a JPEG can carry besides its
+// pixels: EXIF, XMP, ICC profiles, IPTC / Photoshop data, comments, a JFIF thumbnail, bytes after
+// its end. Only what decoding needs is kept: SOI, APP0 (JFIF, without a thumbnail), APP14 (Adobe),
+// the tables (DQT, DHT, DAC, DRI), the frame header, the scans with their data, DNL, and EOI;
+// nothing after EOI. (JPEG 2000 images and JPEGs behind another filter, and inline JPEGs with
+// metadata, go through the scan route instead.)
+function isKept(m) {
+  return m == 0xdb || m == 0xc4 || m == 0xcc || m == 0xdd || m == 0xdc || m == 0xda ||
+    (m >= 0xc0 && m <= 0xcf && m != 0xc4 && m != 0xc8 && m != 0xcc);
+}
+function stripJpeg(b) {
+  var n = b.getLength();
+  if (n < 4 || b.readByte(0) != 0xff || b.readByte(1) != 0xd8) return null;
+  var out = new Buffer();
+  out.writeByte(0xff);
+  out.writeByte(0xd8);
+  var i = 2;
+  while (i < n) {
+    if (b.readByte(i) != 0xff) {
+      // Entropy-coded data after a scan header: copy it up to the next marker.
+      var j = i;
+      while (j < n) {
+        if (b.readByte(j) == 0xff && j + 1 < n) {
+          var nx = b.readByte(j + 1);
+          if (nx != 0 && !(nx >= 0xd0 && nx <= 0xd7)) break;
+        }
+        j++;
+      }
+      out.writeBuffer(b.slice(i, j));
+      i = j;
+      continue;
+    }
+    if (i + 1 >= n) break;
+    var m = b.readByte(i + 1);
+    if (m == 0xff) { i++; continue; }
+    if (m == 0xd9) { out.writeByte(0xff); out.writeByte(0xd9); break; }
+    if (m == 0x00 || m == 0x01 || (m >= 0xd0 && m <= 0xd7)) { out.writeByte(0xff); out.writeByte(m); i += 2; continue; }
+    if (i + 4 > n) break;
+    var len = (b.readByte(i + 2) << 8) | b.readByte(i + 3);
+    var end = Math.min(n, i + 2 + len);
+    var isJfif = m == 0xe0 && len >= 16 && b.readByte(i + 4) == 0x4a && b.readByte(i + 5) == 0x46 &&
+      b.readByte(i + 6) == 0x49 && b.readByte(i + 7) == 0x46 && b.readByte(i + 8) == 0;
+    var isAdobe = m == 0xee && len >= 14 && b.readByte(i + 4) == 0x41 && b.readByte(i + 5) == 0x64 &&
+      b.readByte(i + 6) == 0x6f && b.readByte(i + 7) == 0x62 && b.readByte(i + 8) == 0x65;
+    if (isJfif) {
+      // The canonical JFIF header: version, units and density from the original, no thumbnail.
+      out.writeByte(0xff); out.writeByte(0xe0); out.writeByte(0); out.writeByte(16);
+      var jfif = [0x4a, 0x46, 0x49, 0x46, 0];
+      for (var q = 0; q < 5; q++) out.writeByte(jfif[q]);
+      for (q = 9; q < 16; q++) out.writeByte(b.readByte(i + q));
+      out.writeByte(0); out.writeByte(0);
+    } else if (isAdobe) {
+      // The standard Adobe header: only the colour transform byte comes from the original.
+      out.writeByte(0xff); out.writeByte(0xee); out.writeByte(0); out.writeByte(14);
+      var adobe = [0x41, 0x64, 0x6f, 0x62, 0x65, 0, 100, 0, 0, 0, 0];
+      for (q = 0; q < 11; q++) out.writeByte(adobe[q]);
+      out.writeByte(b.readByte(i + 15));
+    } else if (isKept(m)) {
+      out.writeBuffer(b.slice(i, end));
+    }
+    i = end;
+  }
+  return out;
+}
+function onlyFilter(obj, name) {
+  var f = obj.get("Filter");
+  if (!f || f.isNull()) return false;
+  if (f.isArray()) return f.length == 1 && f.get(0).toString() == name;
+  return f.toString() == name;
+}
+// Dictionaries rebuilt from the keys a viewer needs: any other key (a private "/Owner" whose
+// value is a name or string holding personal data) goes.
+var PAGE_KEYS = ["Type", "Parent", "Resources", "MediaBox", "CropBox", "BleedBox", "TrimBox", "ArtBox", "Contents",
+  "Rotate", "Group", "UserUnit", "Tabs"];
+var PAGES_KEYS = ["Type", "Parent", "Kids", "Count", "Resources", "MediaBox", "CropBox", "Rotate"];
+var IMAGE_KEYS = ["Type", "Subtype", "Width", "Height", "ColorSpace", "BitsPerComponent", "Filter", "DecodeParms",
+  "Decode", "Interpolate", "ImageMask", "Mask", "SMask", "Length", "Intent", "Matte", "SMaskInData"];
+function keepOnly(obj, keys) {
+  var gone = [];
+  obj.forEach(function (v, key) { if (keys.indexOf(String(key)) < 0) gone.push(key); });
+  for (var g = 0; g < gone.length; g++) obj.delete(gone[g]);
+}
+function val(obj, key) {
+  var v = obj.get(key);
+  return v && !v.isNull() ? v.valueOf() : null;
+}
+function components(img) {
+  if (val(img, "ImageMask") === true) return 1;
+  var cs = img.get("ColorSpace");
+  if (cs.isArray()) cs = cs.get(0).toString() == "/ICCBased" ? cs.get(1).get("N").valueOf() : cs.get(0).toString();
+  if (typeof cs === "number") return cs;
+  cs = String(cs);
+  if (cs == "/DeviceGray" || cs == "/CalGray" || cs == "/Indexed" || cs == "/G") return 1;
+  if (cs == "/DeviceRGB" || cs == "/CalRGB" || cs == "/Lab" || cs == "/RGB") return 3;
+  if (cs == "/DeviceCMYK" || cs == "/CMYK") return 4;
+  return 0;
+}
+function filters(obj) {
+  var f = obj.get("Filter");
+  var out = [];
+  if (!f || f.isNull()) return out;
+  if (f.isArray()) { for (var q = 0; q < f.length; q++) out.push(f.get(q).toString()); }
+  else out.push(f.toString());
+  return out;
+}
+for (var k = 1; k < doc.countObjects(); k++) {
+  var so = doc.newIndirect(k, 0);
+  if (!so.isDictionary()) continue;
+  var type = String(so.get("Type")), subtype = String(so.get("Subtype"));
+  if (type == "/Page") { keepOnly(so, PAGE_KEYS); continue; }
+  if (type == "/Pages") { keepOnly(so, PAGES_KEYS); continue; }
+  if (!so.isStream() || subtype != "/Image") continue;
+  keepOnly(so, IMAGE_KEYS);
+  var fs = filters(so);
+  if (fs.length == 1 && fs[0] == "/DCTDecode") {
+    var clean = stripJpeg(so.readRawStream());
+    // The route check sends such a document through OCR; never keep a JPEG left uncleaned.
+    if (!clean) throw new Error("a JPEG image that cannot be read");
+    so.writeRawStream(clean);
+    continue;
+  }
+  // Pixels stored without a lossy or special codec: anything after the last pixel row goes.
+  var special = fs.some(function (f) { return ["/DCTDecode", "/JPXDecode", "/JBIG2Decode", "/CCITTFaxDecode"].indexOf(f) >= 0; });
+  var comps = components(so), bpc = val(so, "ImageMask") === true ? 1 : val(so, "BitsPerComponent");
+  var w = val(so, "Width"), h = val(so, "Height");
+  if (special || !comps || !bpc || !w || !h) continue;
+  var need = h * Math.ceil(w * comps * bpc / 8);
+  var data = so.readStream();
+  if (data.getLength() > need) so.writeStream(data.slice(0, need));
+}
+
 // Nothing but the pages: no document metadata, outlines, attachments, scripts, forms, tags.
 var trailer = doc.getTrailer();
 drop(trailer, ["Info"]);
@@ -139,5 +270,6 @@ function cleanResources(res, depth) {
 }
 for (var q = 0; q < doc.countPages(); q++) cleanResources(doc.findPage(q).get("Resources"), 0);
 // garbage=4 drops the objects the redaction orphaned, so no removed text survives in the file.
-doc.save(outPath, "garbage=4,compress,sanitize");
+// encrypt=no: a PDF that opened with an empty password is written without its encryption.
+doc.save(outPath, "garbage=4,compress,sanitize,encrypt=no");
 print(JSON.stringify({ replaced: done }));

@@ -172,15 +172,28 @@ pub struct AnonymizeArgs {
     /// {"text": "...", "type": "person|household|firm|address|term"}.
     #[arg(long)]
     terms_file: Option<PathBuf>,
-    /// Redo an earlier replace run into the same --out folder, with the same fakes.
+    /// A roster: a terms file (same format) of many names. Each document gets, as terms, the entries
+    /// that occur in it; the final check looks for every entry of two or more words in every copy.
+    #[arg(long)]
+    roster: Option<PathBuf>,
+    /// Redo an earlier replace run into the same --out folder, with the same fakes. Documents whose
+    /// source, terms and settings are unchanged keep their verified copy.
     #[arg(long)]
     update: bool,
-    /// Kinds of personal data to detect: email, phone, card, iban, ssn, account, date, id (default: email, phone, card, iban, ssn, account).
+    /// Kinds of personal data to detect: email, phone, card, iban, ssn, account, date, id. Replaces the
+    /// default list (email, phone, card, iban, ssn, account): to add date or id, name the defaults too.
     #[arg(long, value_delimiter = ',')]
     kinds: Vec<String>,
     /// Rendering resolution for PDF pages.
     #[arg(long, default_value_t = 150)]
     dpi: u32,
+    /// Keep each copy that fails the final check, with what failed in it, in the output's private
+    /// `.puffinparse-anonymize/debug/` folder (never share that folder).
+    #[arg(long)]
+    debug: bool,
+    /// Documents to work on at once (default: half the CPU cores; at most the number of cores).
+    #[arg(long, default_value_t = 0)]
+    concurrency: usize,
 }
 
 pub async fn run(cmd: EvalCommand) -> Result<()> {
@@ -277,6 +290,9 @@ pub async fn run(cmd: EvalCommand) -> Result<()> {
                 mode: if a.mode == "redact" { anonymize::Mode::Redact } else { anonymize::Mode::Replace },
                 terms_file: a.terms_file,
                 update: a.update,
+                debug: a.debug,
+                concurrency: a.concurrency,
+                roster: a.roster,
             };
             let report = anonymize::anonymize(&a.dataset, &a.out, &opts).await.map_err(|e| anyhow!(e))?;
             println!("{}", serde_json::to_string_pretty(&report)?);
