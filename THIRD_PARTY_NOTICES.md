@@ -85,7 +85,7 @@ of [README.md](README.md) and each `benchmark/datasets/*/README.md`.
 ## `Apache-2.0 OR ISC OR MIT`
 
 - [hyper-rustls 0.27.9](https://github.com/rustls/hyper-rustls)
-- [rustls 0.23.45](https://github.com/rustls/rustls)
+- [rustls 0.23.47](https://github.com/rustls/rustls)
 - [rustls-native-certs 0.8.4](https://github.com/rustls/rustls-native-certs)
 
 ## `Apache-2.0 OR MIT`
@@ -94,14 +94,14 @@ of [README.md](README.md) and each `benchmark/datasets/*/README.md`.
 - [cmov 0.5.4](https://github.com/RustCrypto/utils)
 - [const-oid 0.10.2](https://github.com/RustCrypto/formats)
 - [ctor 1.0.13](https://github.com/mmastrac/linktime)
-- [ctutils 0.4.2](https://github.com/RustCrypto/utils)
+- [ctutils 0.4.8](https://github.com/RustCrypto/utils)
 - [encode_unicode 1.0.0](https://github.com/tormol/encode_unicode)
 - [equivalent 1.0.2](https://github.com/indexmap-rs/equivalent)
 - [idna_adapter 1.2.2](https://github.com/hsivonen/idna_adapter)
 - [indexmap 2.14.2](https://github.com/indexmap-rs/indexmap)
 - [multiversion_no_op 1.0.0](https://github.com/hsivonen/multiversion_no_op)
 - [nohash-hasher 0.2.0](https://github.com/paritytech/nohash-hasher)
-- [pin-project-lite 0.2.17](https://github.com/taiki-e/pin-project-lite)
+- [pin-project-lite 0.2.19](https://github.com/taiki-e/pin-project-lite)
 - [portable-atomic 1.15.0](https://github.com/taiki-e/portable-atomic)
 - [rustc-hash 2.1.3](https://github.com/rust-lang/rustc-hash)
 - [signature 2.2.0](https://github.com/RustCrypto/traits/tree/master/signature)
@@ -124,12 +124,12 @@ of [README.md](README.md) and each `benchmark/datasets/*/README.md`.
 
 ## `CDLA-Permissive-2.0`
 
-- [webpki-root-certs 1.0.9](https://github.com/rustls/webpki-roots)
+- [webpki-root-certs 1.0.12](https://github.com/rustls/webpki-roots)
 
 ## `ISC`
 
 - [libloading 0.9.0](https://github.com/nagisa/rust_libloading/)
-- [rustls-webpki 0.103.15](https://github.com/rustls/webpki)
+- [rustls-webpki 0.103.17](https://github.com/rustls/webpki)
 - [untrusted 0.7.1](https://github.com/briansmith/untrusted)
 - [untrusted 0.9.0](https://github.com/briansmith/untrusted)
 
@@ -176,7 +176,7 @@ of [README.md](README.md) and each `benchmark/datasets/*/README.md`.
 - [spin 0.9.9](https://github.com/mvdnes/spin-rs.git)
 - [strsim 0.11.1](https://github.com/rapidfuzz/strsim-rs)
 - [synstructure 0.13.2](https://github.com/mystor/synstructure)
-- [tokio 1.53.1](https://github.com/tokio-rs/tokio)
+- [tokio 1.54.1](https://github.com/tokio-rs/tokio)
 - [tokio-macros 2.7.2](https://github.com/tokio-rs/tokio)
 - [tokio-util 0.7.19](https://github.com/tokio-rs/tokio)
 - [tower 0.5.3](https://github.com/tower-rs/tower)
@@ -236,7 +236,7 @@ of [README.md](README.md) and each `benchmark/datasets/*/README.md`.
 - [document-features 0.2.12](https://github.com/slint-ui/document-features)
 - [errno 0.3.14](https://github.com/lambda-fairy/rust-errno)
 - [flate2 1.1.10](https://github.com/rust-lang/flate2-rs)
-- [form_urlencoded 1.2.2](https://github.com/servo/rust-url)
+- [form_urlencoded 1.2.3](https://github.com/servo/rust-url)
 - [futures 0.3.34](https://github.com/rust-lang/futures-rs)
 - [futures-channel 0.3.34](https://github.com/rust-lang/futures-rs)
 - [futures-core 0.3.34](https://github.com/rust-lang/futures-rs)
@@ -329,7 +329,7 @@ of [README.md](README.md) and each `benchmark/datasets/*/README.md`.
 - [unicode-normalization 0.1.25](https://github.com/unicode-rs/unicode-normalization)
 - [unicode-segmentation 1.13.3](https://github.com/unicode-rs/unicode-segmentation)
 - [unicode-width 0.2.2](https://github.com/unicode-rs/unicode-width)
-- [url 2.5.8](https://github.com/servo/rust-url)
+- [url 2.5.9](https://github.com/servo/rust-url)
 - [wasm-bindgen 0.2.128](https://github.com/wasm-bindgen/wasm-bindgen)
 - [wasm-bindgen-futures 0.4.78](https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/futures)
 - [wasm-bindgen-macro 0.2.128](https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/macro)

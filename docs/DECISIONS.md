@@ -661,8 +661,39 @@ release, with a changelog entry.
 step to 3.11 is expected when the runner image drops 3.10. Code may use 3.10 features (`zip(strict=)`,
 `collections.abc` generics); `Optional`/`Union` stay allowed by the ruff configuration.
 
+## ADR-32: Supply-chain checks run on every pull request; releases need a maintainer
 
-## ADR-32: The anonymizer's edit replaces what its check reads; phones need a phone shape
+**Status:** accepted, 2026-12-02.
+
+**Context.** The release workflow publishes to PyPI, GHCR and GitHub Releases on any `v*` tag.
+Nothing stopped a collaborator or an installed GitHub App with write access from pushing such a
+tag, `main` accepted direct pushes, and the `pypi` environment had no approval step. Dependabot
+reported known CVEs but nothing in CI failed on them, checked licences before release time, or
+looked at the workflows. A first scan found eight RustSec advisories in `Cargo.lock` (rustls,
+rustls-webpki, webpki-root-certs, tokio, url, ctutils), all fixed by compatible updates, and
+cache-poisoning and credential-persistence findings in the workflows.
+
+**Decision.** Use free tools only.
+- Repository settings: `v*` tags can only be created, moved or deleted by repository admins;
+  the `pypi` environment accepts deployments only from `v*` tags and only after a maintainer
+  approves; `main` changes only through pull requests.
+- CI (`supply-chain.yml`): `cargo-deny` for advisories, yanked crates, licences and sources
+  (`deny.toml`); dependency review on pull requests; `zizmor` for the workflows, failing at
+  medium severity and above.
+- Package installs in `ci.yml` go through Socket Firewall Free (`SocketDev/action`,
+  `firewall-free`). The Socket GitHub App (free plan) comments on dependency changes in pull
+  requests.
+- Release builds use no `rust-cache`, `sccache` or npm cache, and no checkout keeps the token.
+
+**Consequences.** Releases are slower without build caches, and each one waits for a click on the
+`pypi` approval. Socket Firewall is not open source and CI now depends on it being reachable; if
+it becomes a problem the `sfw` prefixes can be dropped without touching anything else. `chrono` is
+flagged unmaintained (RUSTSEC-2026-0543) and is ignored in `deny.toml` until it is replaced. A new
+advisory against an existing dependency turns CI red on unrelated pull requests until it is
+updated or explicitly ignored with a reason.
+
+
+## ADR-33: The anonymizer's edit replaces what its check reads; phones need a phone shape
 
 **Status:** accepted, 2026-12-02.
 

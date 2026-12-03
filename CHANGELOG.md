@@ -9,6 +9,17 @@ Python package `puffinparse` share a single version. Entries before the rename s
 
 ## [Unreleased]
 
+### Security
+
+- Updated `rustls` 0.23.47, `rustls-webpki` 0.103.17, `webpki-root-certs` 1.0.12, `tokio` 1.54.1,
+  `url` 2.5.9 and `ctutils` 0.4.8 for RustSec advisories (RUSTSEC-2026-0346 to -0349, -0382, -0383,
+  -0385, -0386, -0592), and replaced the yanked `pin-project-lite` 0.2.17.
+- CI runs `cargo-deny`, GitHub dependency review and `zizmor` on every pull request, and installs
+  packages through Socket Firewall Free. Release builds no longer use shared build caches, and
+  checkouts no longer keep the GitHub token. See ADR-32 and `SECURITY.md`.
+- The release workflow uses `pypa/gh-action-pypi-publish` 1.14.3 (GHSA-5xjx-3w67-w9x9), and
+  Dependabot waits seven days after a release before proposing an update.
+
 ### Fixed
 
 - `eval anonymize --mode replace`: a statement's amount columns side by side ("2025 15,234",
